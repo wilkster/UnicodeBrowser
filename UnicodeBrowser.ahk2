@@ -39,8 +39,9 @@ TraySetIcon(A_ScriptDir "\tray.ico")
  * Static data store for the browser. Loads, caches and searches Unicode/emoji data.
  * Entries are held in parallel arrays (Ch, Nm, Gr, Kw, Hx, Fl, Sr) addressed by the same entry index.
  * Ch = character string, Nm = display name, Gr = group/block, Kw = keywords, Hx = "U+XXXX" code point text,
- * Fl = flag bits (1 = skin-tone variant, 2 = combining mark), Sr = lowercased combined search string (character, name, keywords, group).
- * Idx maps a character (VS16 stripped) to its entry index.
+ * Fl = flag bits (1 = skin-tone variant, 2 = combining mark), Sr = lowercased combined search string (character, name, keywords, group),
+ * Fn = icon font index (0 = ordinary character).
+ * Idx maps a character (VS16 stripped) to its entry index; IconIdx does the same for icons, keyed "group|character".
  */
 struct RECT {
    left  : Int32
@@ -54,6 +55,10 @@ Class UniData {
    Static All := []   ; every entry index (1..n): the default candidate list for Search
    Static Idx := Map()
    Static VS16 := Chr(0xFE0F)
+   ; Icon fonts (see LoadIcons). Fn = icon source index per entry (0 = ordinary Unicode character).
+   ; Icons = [{file, group}], IconIdx maps "group|character" to the entry index (icon code points repeat across fonts).
+   Static Fn := [], Icons := [], IconIdx := Map()
+   Static IconDir := A_ScriptDir "\IconSources"
 
    ; Fl bit 1 = skin-tone variant, bit 2 = combining mark (drawn on a dotted circle)
 
@@ -94,6 +99,7 @@ Class UniData {
          If f != ""
             this.ApplyAnnotations(f)
       }
+      this.LoadIcons()
       Loop this.Ch.Length {
          i := A_Index
          this.Sr.Push(StrLower(this.Ch[i] " " this.Nm[i] " " this.Kw[i] " " this.Gr[i]))
@@ -235,14 +241,104 @@ Class UniData {
     * @param {Integer} fl Flag bits: 1 = skin-tone variant, 2 = combining mark
     * @returns {unset?}
     */
-   Static Add(key, ch, name, group, hx, fl) {
+   Static Add(key, ch, name, group, hx, fl, fn := 0) {
       this.Ch.Push(ch)
       this.Nm.Push(name)
       this.Gr.Push(group)
       this.Kw.Push("")
       this.Hx.Push(hx)
       this.Fl.Push(fl)
-      this.Idx[key] := this.Ch.Length
+      this.Fn.Push(fn)
+      If !fn   ; icons are registered in IconIdx instead
+         this.Idx[key] := this.Ch.Length
+   }
+
+   /**
+    * Add icon fonts from IconSources\ (any depth). Every .ttf/.otf with a name map beside it becomes a group:
+    * <font>.json is {"name": codepoint, ...} (Fluent System Icons), <font>.codepoints is "name hex" lines
+    * (Material Symbols). The group name comes from the file name, e.g. "MaterialSymbolsOutlined[FILL,...].ttf"
+    * gives "Material Symbols Outlined". Icon glyphs sit on private-use code points, so each entry records its
+    * font in Fn and is drawn with that font (UniBrowser.InitIconFonts), never through font fallback.
+    * @returns {unset?}
+    */
+   Static LoadIcons() {
+      If !DirExist(this.IconDir)
+         Return
+      Loop Files this.IconDir "\*.*", "FR" {
+         If !(A_LoopFileExt ~= "i)^(ttf|otf)$")
+            Continue
+         base := SubStr(A_LoopFileFullPath, 1, -StrLen(A_LoopFileExt) - 1)
+         If FileExist(base ".json")
+            list := this.ParseIconJson(base ".json")
+         Else If FileExist(base ".codepoints")
+            list := this.ParseIconCodepoints(base ".codepoints")
+         Else
+            Continue
+         nm := RegExReplace(RegExReplace(A_LoopFileName, "\[.*?\]|\.\w+$"), "[-_]+", " ")
+         group := Trim(RegExReplace(nm, "(?<=[a-z])(?=[A-Z])", " "))   ; split CamelCase
+         this.Icons.Push({file: A_LoopFileFullPath, group: group})
+         fn := this.Icons.Length
+         For e in list {
+            ch := Chr(e.cp)
+            this.Add("", ch, e.name, group, Format("U+{:04X}", e.cp), 0, fn)
+            this.Kw[this.Ch.Length] := e.kw
+            this.IconIdx[group "|" ch] := this.Ch.Length
+         }
+      }
+   }
+
+   /**
+    * Read a Fluent System Icons style JSON name map. Names look like ic_fluent_<words>_<size>_<style>[_<variant>],
+    * with the same icon drawn at several design sizes. Only one size is kept per icon (24 preferred, then 20,
+    * 28, 32, 16, 48, 12, 10), since they look alike in the grid. Language variants (e.g. _bg) are kept.
+    * @param {String} file Path to the .json file
+    * @returns {Array} [{cp, name, kw}] in file order
+    */
+   Static ParseIconJson(file) {
+      Static pref := Map(24, 1, 20, 2, 28, 3, 32, 4, 16, 5, 48, 6, 12, 7, 10, 8)
+      best := Map(), list := []
+      Loop Parse FileRead(file, "UTF-8"), "`n", "`r" {
+         If !RegExMatch(A_LoopField, '"([^"]+)"\s*:\s*(\d+)', &m)
+            Continue
+         cp := Integer(m[2]), raw := RegExReplace(m[1], "^ic_fluent_")
+         If RegExMatch(raw, "^(.+)_(\d+)_([a-z]+)(?:_([a-z]+))?$", &p) {
+            key := p[1] "|" p[4], rank := pref.Get(Integer(p[2]), 50 + Integer(p[2]))
+            name := StrTitle(StrReplace(p[1], "_", " ")) (p[4] != "" ? " (" StrUpper(p[4]) ")" : "")
+            kw := "icon " p[3] " " p[2] (p[4] != "" ? " " p[4] : "")
+         } Else
+            key := raw, rank := 0, name := StrTitle(StrReplace(raw, "_", " ")), kw := "icon"
+         If best.Has(key) {
+            e := best[key]
+            If rank < e.rank
+               e.cp := cp, e.rank := rank, e.kw := kw
+            Continue
+         }
+         best[key] := e := {cp: cp, rank: rank, name: name, kw: kw}
+         list.Push(e)
+      }
+      Return list
+   }
+
+   /**
+    * Read a Material Symbols style .codepoints name map ("name hex" per line). Names that share a code point
+    * are aliases: the first one is the name, the rest become keywords.
+    * @param {String} file Path to the .codepoints file
+    * @returns {Array} [{cp, name, kw}] in file order
+    */
+   Static ParseIconCodepoints(file) {
+      byCp := Map(), list := []
+      Loop Parse FileRead(file, "UTF-8"), "`n", "`r" {
+         If !RegExMatch(A_LoopField, "^(\S+)\s+([0-9A-Fa-f]+)\s*$", &m)
+            Continue
+         cp := Integer("0x" m[2]), words := StrReplace(m[1], "_", " ")
+         If byCp.Has(cp) {
+            byCp[cp].kw .= " " words
+            Continue
+         }
+         byCp[cp] := e := {cp: cp, name: StrTitle(words), kw: "icon"}
+         list.Push(e)
+      }
+      Return list
    }
 
    /**
@@ -768,22 +864,112 @@ class UniBrowser {
 
       this._dw := d
       this.MakeFallback()
+      this.InitIconFonts()
       this.MakeFormat()
       this.MakeRT()
    }
 
    /**
-    * Create (or recreate after a DPI change) the two centered, non-wrapping text formats: the regular font and the
-    * emoji font. The render target is 96 dpi (1 DIP = 1 pixel), so the size is the DPI-scaled pixel size.
+    * Create (or recreate after a DPI change) the centered, non-wrapping text formats: the regular font, the
+    * emoji font and one per loaded icon font. The render target is 96 dpi (1 DIP = 1 pixel), so the size is the
+    * DPI-scaled pixel size.
     * @returns {unset?}
     */
    static MakeFormat() {
       this.ClearLayoutCache()   ; cached layouts were built from the old formats
-      for f in [this.fmt, this.fmtEmoji]
+      for f in [this.fmt, this.fmtEmoji, this.iconFmt*]
          if f
             ObjRelease(f)
       this.fmt := this.NewFormat(this.Font)
       this.fmtEmoji := this.NewFormat(this.EmojiFont)
+      this.iconFmt := []
+      for k, coll in this.iconColl
+         this.iconFmt.Push(coll ? this.NewFormat(this.iconFam[k], , coll) : 0)
+   }
+
+   static iconColl := [], iconFam := [], iconFmt := []   ; per UniData.Icons entry: font collection, family name, text format
+
+   /**
+    * Load each icon font file into its own DirectWrite font collection, without installing it, and find its
+    * family name. Needs Windows 10 1703+ (IDWriteFactory5); without it, or if a file fails to load, that
+    * font's collection is 0 and its icons draw as boxes.
+    * @returns {unset?}
+    */
+   static InitIconFonts() {
+      if !UniData.Icons.Length
+         return
+      iid := Buffer(16)
+      DllCall("ole32\CLSIDFromString", "Str", "{958DB99A-BE2A-4F09-AF7D-65189803D1D3}", "Ptr", iid)   ; IDWriteFactory5
+      if ComCall(0, this._dw, "Ptr", iid, "Ptr*", &f5 := 0, "Int")   ; QueryInterface
+         f5 := 0
+      for src in UniData.Icons {
+         coll := 0, fam := "", file := bld := set := 0
+         if f5 {
+            try {
+               ComCall(7, this._dw, "WStr", src.file, "Ptr", 0, "Ptr*", &file)   ; IDWriteFactory::CreateFontFileReference
+               ComCall(43, f5, "Ptr*", &bld)                                      ; IDWriteFactory5::CreateFontSetBuilder
+               ComCall(7, bld, "Ptr", file)                                       ; IDWriteFontSetBuilder1::AddFontFile
+               ComCall(6, bld, "Ptr*", &set)                                      ; IDWriteFontSetBuilder::CreateFontSet
+               ComCall(37, f5, "Ptr", set, "Ptr*", &coll)                         ; IDWriteFactory3::CreateFontCollectionFromFontSet
+               fam := this.CollectionFamily(coll)
+            }
+            if coll && fam = ""
+               ObjRelease(coll), coll := 0
+            for p in [set, bld, file]
+               if p
+                  ObjRelease(p)
+         }
+         this.iconColl.Push(coll), this.iconFam.Push(fam)
+      }
+      if f5
+         ObjRelease(f5)
+   }
+
+   /**
+    * Family name of a single-font collection. A variable font can show up as several families (one per named
+    * instance group); the shortest name is the base family, e.g. "Material Symbols Outlined".
+    * @param {Integer} coll IDWriteFontCollection pointer
+    * @returns {String} Family name, or "" if the collection is empty
+    */
+   static CollectionFamily(coll) {
+      best := ""
+      Loop ComCall(3, coll, "UInt") {                                  ; GetFontFamilyCount
+         ComCall(4, coll, "UInt", A_Index - 1, "Ptr*", &fam := 0)      ; GetFontFamily
+         n := this.FamilyName(fam)
+         ObjRelease(fam)
+         if best = "" || StrLen(n) < StrLen(best)
+            best := n
+      }
+      return best
+   }
+
+   /**
+    * English (or else the first) name of a font family.
+    * @param {Integer} fam IDWriteFontFamily pointer
+    * @returns {String}
+    */
+   static FamilyName(fam) {
+      ComCall(6, fam, "Ptr*", &ls := 0)                                          ; IDWriteFontFamily::GetFamilyNames
+      ComCall(4, ls, "Str", "en-us", "UInt*", &idx := 0, "Int*", &found := 0)   ; FindLocaleName
+      idx := found ? idx : 0
+      ComCall(7, ls, "UInt", idx, "UInt*", &n := 0)                              ; GetStringLength
+      VarSetStrCapacity(&name, n + 1)
+      ComCall(8, ls, "UInt", idx, "Str", name, "UInt", n + 1)                    ; GetString
+      VarSetStrCapacity(&name, -1)
+      ObjRelease(ls)
+      return name
+   }
+
+   /**
+    * Text format for an entry: its icon font's format for icons (the regular format if that font failed to
+    * load), otherwise PickFormat.
+    * @param {Integer} e Entry index
+    * @returns {Integer} IDWriteTextFormat pointer
+    */
+   static FormatFor(e) {
+      if fn := UniData.Fn[e]
+         return this.iconFmt.Get(fn, 0) || this.fmt
+      return this.PickFormat(UniData.Ch[e])
    }
 
    /**
@@ -800,15 +986,17 @@ class UniBrowser {
     * Create one centered, non-wrapping text format at the current DPI-scaled size.
     * @param {String} family Font family name
     * @param {Number} [size] Font size in DIPs. Defaults to the grid's DPI-scaled font size.
+    * @param {Integer} [coll=0] IDWriteFontCollection to find the family in (0 = system fonts). Formats for a
+    *    private collection (icon fonts) get no custom fallback.
     * @returns {Integer} IDWriteTextFormat pointer. The caller owns it.
     */
-   static NewFormat(family, size?) {
+   static NewFormat(family, size?, coll := 0) {
       static iid := 0
-      f := D2D.CreateTextFormat(this._dw, family, size ?? this.S(this.FontSize))
+      f := D2D.CreateTextFormat(this._dw, family, size ?? this.S(this.FontSize), , , , , coll)
       D2D.SetTextAlignment(f, 2)        ; center
       D2D.SetParagraphAlignment(f, 2)   ; center
       D2D.SetWordWrapping(f, 1)         ; no wrap
-      if this._fb {
+      if this._fb && !coll {
          if !iid
             iid := Buffer(16), DllCall("ole32\CLSIDFromString", "Str", "{5F174B49-0D8B-4CFB-8BCA-F1CCE9D06C67}", "Ptr", iid)   ; IDWriteTextFormat1
          if !ComCall(0, f, "Ptr", iid, "Ptr*", &f1 := 0, "Int") {   ; QueryInterface
@@ -1011,7 +1199,7 @@ class UniBrowser {
                   s := Ch[e]
                   If Fl[e] & 2
                      s := Chr(0x25CC) s
-                  lay := D2D.CreateTextLayout(dw, s, this.PickFormat(s), chh, chh)
+                  lay := D2D.CreateTextLayout(dw, s, this.FormatFor(e), chh, chh)
                   lc[e] := c := {lay: lay, m: 0}
                }
                ; options 6 = CLIP | ENABLE_COLOR_FONT
@@ -1287,7 +1475,7 @@ class UniBrowser {
       skip := 0
       if UniData.Fl[e] & 2
          s := Chr(0x25CC) s, skip := 1   ; ignore the dotted-circle carrier when naming the font
-      lay := D2D.CreateTextLayout(this._dw, s, this.PickFormat(s), this.cellH, this.cellH)
+      lay := D2D.CreateTextLayout(this._dw, s, this.FormatFor(e), this.cellH, this.cellH)
       f := this.FontsUsed(lay, skip)
       m := D2D.GetMetrics(lay)
       D2D.SetMaxWidth(lay, m.widthIncludingTrailingWhitespace)   ; box = the advance
@@ -1378,15 +1566,13 @@ class UniBrowser {
                break
             }
          name := "(unknown font)"
-         if !ComCall(6, this._coll, "Ptr", face, "Ptr*", &font := 0, "Int") {   ; GetFontFromFontFace
-            ComCall(3, font, "Ptr*", &fam := 0)                                ; IDWriteFont::GetFontFamily
-            ComCall(6, fam, "Ptr*", &ls := 0)                                  ; IDWriteFontFamily::GetFamilyNames
-            ComCall(4, ls, "Str", "en-us", "UInt*", &idx := 0, "Int*", &found := 0)   ; FindLocaleName
-            idx := found ? idx : 0
-            ComCall(7, ls, "UInt", idx, "UInt*", &n := 0)                      ; GetStringLength
-            VarSetStrCapacity(&name, n + 1)
-            ComCall(8, ls, "UInt", idx, "Str", name, "UInt", n + 1)            ; GetString
-            ObjRelease(ls), ObjRelease(fam), ObjRelease(font)
+         for coll in [this._coll, this.iconColl*] {   ; system fonts, then the privately loaded icon fonts
+            if coll && !ComCall(6, coll, "Ptr", face, "Ptr*", &font := 0, "Int") {   ; GetFontFromFontFace
+               ComCall(3, font, "Ptr*", &fam := 0)                                  ; IDWriteFont::GetFontFamily
+               name := this.FamilyName(fam)
+               ObjRelease(fam), ObjRelease(font)
+               break
+            }
          }
          if missing
             name .= " (missing)"
@@ -1772,7 +1958,8 @@ class UniBrowser {
 
    /**
     * Write the history to the ini as comma separated hex code points, oldest first.
-    * A multi code point glyph is joined with "-", e.g. 1F468-200D-1F469.
+    * A multi code point glyph is joined with "-", e.g. 1F468-200D-1F469. An icon is followed by "@" and its
+    * group, e.g. F0102@Fluent System Icons Regular, because icon code points repeat across fonts.
     * @returns {unset?}
     */
    static SaveRecent() {
@@ -1784,6 +1971,8 @@ class UniBrowser {
             cps .= (cps = "" ? "" : "-") Format("{:X}", cp)
             p += cp > 0xFFFF ? 2 : 1
          }
+         if UniData.Fn[i]
+            cps .= "@" UniData.Gr[i]
          list .= (list = "" ? "" : ",") cps
       }
       try IniWrite(list, this.ini, "Settings", "history")
@@ -1796,13 +1985,18 @@ class UniBrowser {
    static LoadRecent() {
       this.recent := []
       for tok in StrSplit(IniRead(this.ini, "Settings", "history", ""), ",") {
-         s := ""
+         s := "", grp := ""
+         if p := InStr(tok, "@")
+            grp := SubStr(tok, p + 1), tok := SubStr(tok, 1, p - 1)
          try {
             for h in StrSplit(Trim(tok), "-")
                s .= Chr(Integer("0x" h))
          } catch
             continue
-         if s != "" && (i := UniData.Idx.Get(StrReplace(s, UniData.VS16), 0))
+         if s = ""
+            continue
+         i := grp != "" ? UniData.IconIdx.Get(grp "|" s, 0) : UniData.Idx.Get(StrReplace(s, UniData.VS16), 0)
+         if i
             this.recent.Push(i)
       }
       while this.recent.Length > this.maxRecent
@@ -1814,6 +2008,9 @@ class UniBrowser {
     * @returns {unset?}
     */
    Static ShowInfo() {
+      ; Copy acts on the selection, or the first result: icons are private-use characters, so only Copy PNG applies
+      tgt := this.sel ? this.res[this.sel] : this.res.Length ? this.res[1] : 0
+      this.btnCopy.Enabled := !(tgt && UniData.Fn[tgt])
       If this.sel {
          i := this.res[this.sel]
          kw := Trim(UniData.Kw[i])
@@ -1907,13 +2104,15 @@ class UniBrowser {
    }
    /**
     * Copy the selected character (or the first result if none is selected) to the clipboard and show a tooltip.
-    * Also the Copy button Click handler.
+    * Also the Copy button Click handler. Icons copy as an image instead (double-click / right-click on the grid).
     * @returns {unset?}
     */
    Static CopySelected(*) {
       if !this.res.Length
          return
       i := this.res[this.sel ? this.sel : 1]
+      if UniData.Fn[i]
+         return this.CopyPng()
       A_Clipboard := UniData.Ch[i]
       this.AddRecent(i)
       ToolTip("Copied: " UniData.Nm[i])
@@ -1931,7 +2130,7 @@ class UniBrowser {
          return
       i := this.res[this.sel ? this.sel : 1]
       try {
-         this.GlyphToClipboard(UniData.Ch[i], 512)
+         this.GlyphToClipboard(i, 512)
          this.AddRecent(i)
          ToolTip("Copied PNG: " UniData.Nm[i])
       } catch as err
@@ -1940,22 +2139,26 @@ class UniBrowser {
    }
 
    /**
-    * Render a string into a square WIC bitmap with Direct2D and put it on the clipboard as PNG and CF_DIB.
+    * Render an entry into a square WIC bitmap with Direct2D and put it on the clipboard as PNG and CF_DIB.
     * The text is laid out at 3/4 of the image size, then scaled and moved so its ink is centered and fits in the
     * image with a margin. Small glyphs are enlarged at most 1.5x, so a period does not turn into a big dot.
-    * @param {String} s Text to draw
+    * @param {Integer} e Entry index (icons are drawn with their icon font)
     * @param {Integer} px Image width and height in pixels
     * @returns {unset?}
     * @throws {Error} If any COM or clipboard call fails
     */
-   static GlyphToClipboard(s, px) {
+   static GlyphToClipboard(e, px) {
       static GUID(str) => (b := Buffer(16), DllCall("ole32\CLSIDFromString", "Str", str, "Ptr", b, "HRESULT"), b)
       wic := ComObject("{CACAF262-9370-4615-A13B-9F5539DA4C0A}", "{EC5EC8A9-C395-4314-9C77-54D7A935FF70}")   ; WICImagingFactory
       fmt := lay := bmp := rt := br := enc := frame := stm := hDib := hPng := 0
+      s := UniData.Ch[e], fn := UniData.Fn[e]
       try {
          ; layout at 3/4 of the image size, measured for its ink extent
          em := px * 0.75
-         fmt := this.NewFormat(this.PickFormat(s) = this.fmtEmoji ? this.EmojiFont : this.Font, em)
+         if fn && this.iconColl.Get(fn, 0)
+            fmt := this.NewFormat(this.iconFam[fn], em, this.iconColl[fn])
+         else
+            fmt := this.NewFormat(this.PickFormat(s) = this.fmtEmoji ? this.EmojiFont : this.Font, em)
          lay := D2D.CreateTextLayout(this._dw, s, fmt, px, px)
          o := D2D.GetOverhangMetrics(lay)
          inkW := px + o.left + o.right, inkH := px + o.top + o.bottom

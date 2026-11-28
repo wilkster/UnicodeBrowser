@@ -16,6 +16,7 @@ A fast, searchable Unicode and emoji browser for Windows, written in AutoHotkey 
 - **Search history**: the back and forward buttons step through previous searches.
 - **Hide skin tones**: hides the skin-tone variants of emoji to keep results short.
 - **Show bounds**: outlines each glyph's ink bounds in its cell to indicate the space they actually take up in text.
+- **Icon fonts**: search thousands of Fluent System Icons and Material Symbols by keyword, and copy them as PNG images (see [Icon fonts](#icon-fonts)).
 - **Custom fallback fonts**: make DirectWrite use fonts you've installed, such as Symbola or Noto, for characters the built-in Windows fonts lack (see [Configuration](#configuration)).
 - **Dark theme** and per-monitor DPI awareness.
 - **Tray icon**: click it to hide or restore the window.
@@ -69,6 +70,19 @@ DirectWrite's built-in font fallback only uses a fixed list of fonts that ship w
 Fallback Fonts=Symbola, Noto Sans Symbols 2
 ```
 
+## Icon fonts
+
+Icon fonts in `IconSources\` are searchable alongside Unicode characters. The repository includes [Fluent System Icons](https://github.com/microsoft/fluentui-system-icons) (Regular and Filled) and [Material Symbols](https://github.com/google/material-design-icons) (Outlined and Rounded). The fonts are loaded privately, so they don't need to be installed.
+
+- Each font is a group in the left panel, e.g. *Fluent System Icons Regular* or *Material Symbols Rounded*. Searching for `icon` finds icons only.
+- Fluent ships each icon at several design sizes. Only one is shown per icon, preferring the 24 px version.
+- Icons sit on private-use code points that only mean something in their own font, so **Copy** is disabled for them. Use **Copy PNG**; double-click and right-click on an icon also copy it as an image.
+
+To add another icon font, put the `.ttf` or `.otf` anywhere under `IconSources\` with a name map that has the same base name:
+
+- `<font>.json`: a JSON object of `"name": codepoint` (decimal), as shipped with Fluent System Icons
+- `<font>.codepoints`: lines of `name hex`, as shipped with Material Symbols
+
 ## Data sources
 
 The character data is downloaded from the Unicode Consortium once and cached in `UnicodeData\`. To refresh it to the latest Unicode version, delete that folder and restart.
@@ -91,6 +105,7 @@ The character data is downloaded from the Unicode Consortium once and cached in 
 | `UnicodeBrowser.ahk2` | The application |
 | `clsD2D.ahk2` | Thin Direct2D/DirectWrite COM wrapper |
 | `UnicodeData\` | Cached Unicode and CLDR data files |
+| `IconSources\` | Icon fonts and their name maps, each with its own license |
 | `tray.ico` | Application and tray icon |
 | `build.bat` | Compiles the executable |
 
