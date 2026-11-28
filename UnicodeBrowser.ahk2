@@ -414,7 +414,7 @@ class UniBrowser {
    static dpi := 96, sc := 96 / 72, lw := 1, starting := true   ; dpi/sc/lw are set from the active monitor in Start, then kept current by OnDpiChanged
    static ini := A_ScriptDir "\UnicodeBrowser.ini"
    static main := 0, grid := 0, edFilter := 0, btnClear := 0, btnBack := 0, btnForward := 0
-   static chkSkin := 0, chkBounds := 0, chkRecents := 0, txtInfo := 0, txtMetrics := 0, btnCopy := 0
+   static chkSkin := 0, chkBounds := 0, chkRecents := 0, txtInfo := 0, txtMetrics := 0, btnCopy := 0, btnPng := 0
    static tmr := 0
    static searchHistory := [], historyPos := 0, navigatingHistory := false
    static recent := [], maxRecent := 100   ; copy history: entry indexes, oldest first, latest at the end
@@ -570,13 +570,15 @@ class UniBrowser {
       this.txtInfo         := g.AddText("x0 y0 w" 75 " h" 60 " 0x80")   ; SS_NOPREFIX: keep '&'
       this.txtInfo.Value   := "Please Wait..."
       this.txtMetrics      := g.AddText("x0 y0 w" 230 " h" 60 " 0x80")
-      this.btnCopy         := g.AddButton("Default x0 y0 w" 80 " h" 30, "Copy")
+      this.btnCopy         := g.AddButton("Default x0 y0 w" 80 " h" 29, "Copy")
+      this.btnPng          := g.AddButton("x0 y0 w" 80 " h" 29, "Copy PNG")
       this.Dark(this.edFilter.Hwnd, "DarkMode_CFD") ; Color
       this.Dark(this.btnClear.Hwnd) ; Color
       this.Dark(this.btnBack.Hwnd) ; Color
       this.Dark(this.btnForward.Hwnd) ; Color
       this.Dark(this.chkSkin.Hwnd) ; Color
       this.Dark(this.btnCopy.Hwnd) ; Color
+      this.Dark(this.btnPng.Hwnd) ; Color
       this.Dark(this.chkBounds.Hwnd) ; Color
       this.Dark(this.chkRecents.Hwnd) ; Color
       this.Dark(this.lstGroup.Hwnd) ; Color
@@ -589,6 +591,7 @@ class UniBrowser {
       this.UpdateHistoryButtons()
       this.chkSkin.OnEvent("Click", this.Refilter.Bind(this))
       this.btnCopy.OnEvent("Click", this.CopySelected.Bind(this))
+      this.btnPng.OnEvent("Click", this.CopyPng.Bind(this))
       this.chkBounds.OnEvent("Click", this.OnBounds.Bind(this))
       this.chkRecents.OnEvent("Click", this.OnRecents.Bind(this))
       this.lstGroup.OnEvent("Change", this.OnGroup.Bind(this))
@@ -796,11 +799,12 @@ class UniBrowser {
    /**
     * Create one centered, non-wrapping text format at the current DPI-scaled size.
     * @param {String} family Font family name
+    * @param {Number} [size] Font size in DIPs. Defaults to the grid's DPI-scaled font size.
     * @returns {Integer} IDWriteTextFormat pointer. The caller owns it.
     */
-   static NewFormat(family) {
+   static NewFormat(family, size?) {
       static iid := 0
-      f := D2D.CreateTextFormat(this._dw, family, this.S(this.FontSize))
+      f := D2D.CreateTextFormat(this._dw, family, size ?? this.S(this.FontSize))
       D2D.SetTextAlignment(f, 2)        ; center
       D2D.SetParagraphAlignment(f, 2)   ; center
       D2D.SetWordWrapping(f, 1)         ; no wrap
@@ -1252,7 +1256,8 @@ class UniBrowser {
          [this.grid,       gx, topH, Max(1, w - gx), midH],
          [this.txtInfo,    pad, by, Max(1, w - pad * 4 - cpW - mw), bh],
          [this.txtMetrics, w - pad * 2 - cpW - mw, by, mw, bh],
-         [this.btnCopy,    w - pad - cpW, by, cpW, this.S(30)]
+         [this.btnCopy,    w - pad - cpW, by, cpW, this.S(29)],
+         [this.btnPng,     w - pad - cpW, by + this.S(33), cpW, this.S(29)]
       ]
 
       hdwp := DllCall("BeginDeferWindowPos", "Int", items.Length, "Ptr")
@@ -1913,6 +1918,122 @@ class UniBrowser {
       this.AddRecent(i)
       ToolTip("Copied: " UniData.Nm[i])
       SetTimer(ToolTip, -1200)
+   }
+
+   /**
+    * Copy PNG button Click handler: render the selected character (or the first result) as a 512 x 512 image and
+    * put it on the clipboard twice: as "PNG" (transparent background) and as CF_DIB (white background) for apps
+    * that do not accept PNG. The glyph color comes from the ini's "PNG Color" (default 000000).
+    * @returns {unset?}
+    */
+   static CopyPng(*) {
+      if !this.res.Length || !this._dw
+         return
+      i := this.res[this.sel ? this.sel : 1]
+      try {
+         this.GlyphToClipboard(UniData.Ch[i], 512)
+         this.AddRecent(i)
+         ToolTip("Copied PNG: " UniData.Nm[i])
+      } catch as err
+         ToolTip("Copy PNG failed: " err.Message)
+      SetTimer(ToolTip, -1500)
+   }
+
+   /**
+    * Render a string into a square WIC bitmap with Direct2D and put it on the clipboard as PNG and CF_DIB.
+    * The text is laid out at 3/4 of the image size, then scaled and moved so its ink is centered and fits in the
+    * image with a margin. Small glyphs are enlarged at most 1.5x, so a period does not turn into a big dot.
+    * @param {String} s Text to draw
+    * @param {Integer} px Image width and height in pixels
+    * @returns {unset?}
+    * @throws {Error} If any COM or clipboard call fails
+    */
+   static GlyphToClipboard(s, px) {
+      static GUID(str) => (b := Buffer(16), DllCall("ole32\CLSIDFromString", "Str", str, "Ptr", b, "HRESULT"), b)
+      wic := ComObject("{CACAF262-9370-4615-A13B-9F5539DA4C0A}", "{EC5EC8A9-C395-4314-9C77-54D7A935FF70}")   ; WICImagingFactory
+      fmt := lay := bmp := rt := br := enc := frame := stm := hDib := hPng := 0
+      try {
+         ; layout at 3/4 of the image size, measured for its ink extent
+         em := px * 0.75
+         fmt := this.NewFormat(this.PickFormat(s) = this.fmtEmoji ? this.EmojiFont : this.Font, em)
+         lay := D2D.CreateTextLayout(this._dw, s, fmt, px, px)
+         o := D2D.GetOverhangMetrics(lay)
+         inkW := px + o.left + o.right, inkH := px + o.top + o.bottom
+         if inkW > 0 && inkH > 0 {
+            sc := Min(1.5, (px * 0.875) / Max(inkW, inkH))
+            cx := (px + o.right - o.left) / 2, cy := (px + o.bottom - o.top) / 2   ; ink center in layout coordinates
+         } else
+            sc := 1, cx := cy := px / 2   ; nothing visible (e.g. a space): leave it centered as laid out
+         dx := px / 2 - sc * cx, dy := px / 2 - sc * cy
+
+         ; 32bpp premultiplied BGRA WIC bitmap and a Direct2D target that draws into it
+         ComCall(17, wic, "UInt", px, "UInt", px, "Ptr", GUID("{6FDDC324-4E03-4BFE-B185-3D77768DC910}")   ; CreateBitmap, 32bppPBGRA
+            , "Int", 2, "Ptr*", &bmp)                                                                      ;   WICBitmapCacheOnLoad
+         props := D2D1_RENDER_TARGET_PROPERTIES()
+         props.pixelFormat.format := 87      ; DXGI_FORMAT_B8G8R8A8_UNORM
+         props.pixelFormat.alphaMode := 1    ; D2D1_ALPHA_MODE_PREMULTIPLIED
+         props.dpiX := props.dpiY := 96
+         ComCall(13, this._d2d, "Ptr", bmp, "Ptr", props, "Ptr*", &rt)   ; ID2D1Factory::CreateWicBitmapRenderTarget
+         ComCall(34, rt, "Int", 2, "Int")                                ; SetTextAntialiasMode(GRAYSCALE): no ClearType on alpha (void)
+         br := D2D.CreateSolidColorBrush(rt, this._FloatColor(IniRead(this.ini, "Settings", "PNG Color", "000000")))
+         mtx := Buffer(24)
+
+         ; pass 1: transparent background -> PNG
+         D2D.BeginDraw(rt)
+         D2D.Clear(rt, D2D1_COLOR_F())   ; all zero = transparent
+         NumPut("Float", sc, "Float", 0, "Float", 0, "Float", sc, "Float", dx, "Float", dy, mtx)
+         ComCall(30, rt, "Ptr", mtx, "Int")                              ; SetTransform
+         D2D.DrawTextLayout(rt, 0, 0, lay, br, 4)                        ; ENABLE_COLOR_FONT
+         if hr := D2D.EndDraw(rt) & 0xFFFFFFFF
+            throw OSError(hr, , "EndDraw")
+
+         DllCall("ole32\CreateStreamOnHGlobal", "Ptr", 0, "Int", false, "Ptr*", &stm, "HRESULT")   ; keep the HGLOBAL on release
+         ComCall(8, wic, "Ptr", GUID("{1B7CFAF4-713F-473C-BBCD-6137425FAEAF}"), "Ptr", 0, "Ptr*", &enc)   ; CreateEncoder(PNG)
+         ComCall(3, enc, "Ptr", stm, "Int", 2)                           ; Initialize(stream, WICBitmapEncoderNoCache)
+         ComCall(10, enc, "Ptr*", &frame, "Ptr", 0)                      ; CreateNewFrame
+         ComCall(3, frame, "Ptr", 0)                                     ; Initialize
+         ComCall(4, frame, "UInt", px, "UInt", px)                       ; SetSize
+         pf := GUID("{6FDDC324-4E03-4BFE-B185-3D77768DC90F}")            ; 32bppBGRA (straight alpha, what PNG stores)
+         ComCall(6, frame, "Ptr", pf)                                    ; SetPixelFormat
+         ComCall(11, frame, "Ptr", bmp, "Ptr", 0)                        ; WriteSource (converts from premultiplied)
+         ComCall(12, frame, "Int")                                       ; Commit frame
+         ComCall(11, enc, "Int")                                         ; Commit encoder
+         DllCall("ole32\GetHGlobalFromStream", "Ptr", stm, "Ptr*", &hPng, "HRESULT")
+
+         ; pass 2: white background, drawn upside down so the rows come out in bottom-up DIB order
+         D2D.BeginDraw(rt)
+         D2D.Clear(rt, this._FloatColor("0xFFFFFF"))
+         NumPut("Float", sc, "Float", 0, "Float", 0, "Float", -sc, "Float", dx, "Float", px - dy, mtx)
+         ComCall(30, rt, "Ptr", mtx, "Int")
+         D2D.DrawTextLayout(rt, 0, 0, lay, br, 4)
+         if hr := D2D.EndDraw(rt) & 0xFFFFFFFF
+            throw OSError(hr, , "EndDraw")
+         stride := px * 4, size := stride * px
+         hDib := DllCall("GlobalAlloc", "UInt", 2, "UPtr", 40 + size, "Ptr")   ; GMEM_MOVEABLE
+         p := DllCall("GlobalLock", "Ptr", hDib, "Ptr")
+         NumPut("UInt", 40, "Int", px, "Int", px, "UShort", 1, "UShort", 32, "UInt", 0, "UInt", size, p)   ; BITMAPINFOHEADER, BI_RGB
+         DllCall("RtlZeroMemory", "Ptr", p + 24, "UPtr", 16)             ; resolution and palette fields
+         ComCall(7, bmp, "Ptr", 0, "UInt", stride, "UInt", size, "Ptr", p + 40)   ; IWICBitmapSource::CopyPixels
+         DllCall("GlobalUnlock", "Ptr", hDib)
+
+         if !DllCall("OpenClipboard", "Ptr", this.main.Hwnd)
+            throw Error("The clipboard is in use by another program")
+         DllCall("EmptyClipboard")
+         if DllCall("SetClipboardData", "UInt", DllCall("RegisterClipboardFormat", "Str", "PNG", "UInt"), "Ptr", hPng, "Ptr")
+            hPng := 0   ; the clipboard owns it now
+         if DllCall("SetClipboardData", "UInt", 8, "Ptr", hDib, "Ptr")   ; CF_DIB
+            hDib := 0
+         DllCall("CloseClipboard")
+      } finally {
+         for ptr in [frame, enc, br, rt, bmp, lay, fmt]
+            if ptr
+               ObjRelease(ptr)
+         if stm
+            ObjRelease(stm)   ; does not free the HGLOBAL (fDeleteOnRelease = false)
+         for h in [hPng, hDib]
+            if h
+               DllCall("GlobalFree", "Ptr", h)
+      }
    }
    /**
     * Read a saved client dimension from the ini (stored in 72-dpi design units, see SaveSize) and convert it to

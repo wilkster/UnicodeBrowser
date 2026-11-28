@@ -39,6 +39,7 @@ A fast, searchable Unicode and emoji browser for Windows, written in AutoHotkey 
 | --- | --- |
 | Select a character | Click it, or use the arrow keys |
 | Copy the selected character | Double-click, right-click, Enter, or the **Copy** button |
+| Copy the character as a 512×512 image | The **Copy PNG** button (PNG with a transparent background, plus a white-background bitmap for apps that don't accept PNG) |
 | Scroll | Mouse wheel over the grid, or the scroll bar |
 | Clear the search | The ✖ button, or Ctrl+Backspace in the search box |
 | Previous or next search | The ← and → buttons |
@@ -57,6 +58,7 @@ Settings are stored in `UnicodeBrowser.ini` next to the script or executable. Th
 | `Font Size` | `26` | Glyph size in the grid (10–80) |
 | `Fallback Fonts` | *(empty)* | Comma-separated font families to use when no built-in Windows font has a character, e.g. `Symbola, Noto Sans Symbols 2` |
 | `Fallback First` | `0` | `1` tries the fallback fonts before the Windows fallback fonts. The primary font (Segoe UI) still wins for characters it has. |
+| `PNG Color` | `000000` | Glyph color (hex RRGGBB) for **Copy PNG**. Color emoji keep their own colors. |
 
 ### Why fallback fonts are needed
 
