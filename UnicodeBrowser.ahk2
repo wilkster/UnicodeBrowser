@@ -255,10 +255,12 @@ Class UniData {
 
    /**
     * Add icon fonts from IconSources\ (any depth). Every .ttf/.otf with a name map beside it becomes a group:
-    * <font>.json is {"name": codepoint, ...} (Fluent System Icons), <font>.codepoints is "name hex" lines
-    * (Material Symbols). The group name comes from the file name, e.g. "MaterialSymbolsOutlined[FILL,...].ttf"
-    * gives "Material Symbols Outlined". Icon glyphs sit on private-use code points, so each entry records its
-    * font in Fn and is drawn with that font (UniBrowser.InitIconFonts), never through font fallback.
+    * <font>.json is either {"name": codepoint, ...} (Fluent System Icons) or an OpenMoji style array of emoji
+    * records, and <font>.codepoints is "name hex" lines (Material Symbols). The group name comes from the file
+    * name, e.g. "MaterialSymbolsOutlined[FILL,...].ttf" gives "Material Symbols Outlined", unless the parser sets
+    * one per entry. Icon glyphs sit on private-use code points (or are font-specific sequences), so each entry
+    * records its font in Fn and is drawn with that font (UniBrowser.InitIconFonts), never through font fallback.
+    * Parsers return [{cp | ch + hx, name, kw, grp?, fl?}].
     * @returns {unset?}
     */
    Static LoadIcons() {
@@ -268,9 +270,10 @@ Class UniData {
          If !(A_LoopFileExt ~= "i)^(ttf|otf)$")
             Continue
          base := SubStr(A_LoopFileFullPath, 1, -StrLen(A_LoopFileExt) - 1)
-         If FileExist(base ".json")
-            list := this.ParseIconJson(base ".json")
-         Else If FileExist(base ".codepoints")
+         If FileExist(base ".json") {
+            txt := FileRead(base ".json", "UTF-8")
+            list := RegExMatch(txt, "^\s*\[") ? this.ParseOpenMoji(txt) : this.ParseIconJson(txt)
+         } Else If FileExist(base ".codepoints")
             list := this.ParseIconCodepoints(base ".codepoints")
          Else
             Continue
@@ -279,25 +282,63 @@ Class UniData {
          this.Icons.Push({file: A_LoopFileFullPath, group: group})
          fn := this.Icons.Length
          For e in list {
-            ch := Chr(e.cp)
-            this.Add("", ch, e.name, group, Format("U+{:04X}", e.cp), 0, fn)
+            ch := e.HasOwnProp("ch") ? e.ch : Chr(e.cp)
+            hx := e.HasOwnProp("hx") ? e.hx : Format("U+{:04X}", e.cp)
+            grp := e.HasOwnProp("grp") ? e.grp : group
+            this.Add("", ch, e.name, grp, hx, e.HasOwnProp("fl") ? e.fl : 0, fn)
             this.Kw[this.Ch.Length] := e.kw
-            this.IconIdx[group "|" ch] := this.Ch.Length
+            this.IconIdx[grp "|" ch] := this.Ch.Length
          }
       }
+   }
+
+   /**
+    * Read OpenMoji's openmoji.json (an array of emoji records) and keep only the extras: OpenMoji's own designs on
+    * private-use code points ("extras-openmoji") and Unicode characters/sequences that only OpenMoji draws as
+    * emoji ("extras-unicode"). Its standard emoji are skipped, since Segoe UI Emoji already shows them.
+    * @param {String} txt Contents of the .json file
+    * @returns {Array} [{ch, hx, name, kw, grp, fl}] in file order
+    */
+   Static ParseOpenMoji(txt) {
+      Static groups := Map("extras-openmoji", "OpenMoji Extras", "extras-unicode", "OpenMoji Unicode Extras")
+      Field(rec, name) => RegExMatch(rec, '"' name '":\s*"((?:[^"\\]|\\.)*)"', &f) ? StrReplace(StrReplace(f[1], '\"', '"'), "\\", "\") : ""
+      seen := Map(), list := [], pos := 1
+      While pos := RegExMatch(txt, "\{([^{}]*)\}", &m, pos) {
+         pos += m.Len
+         rec := m[1]
+         If !groups.Has(g := Field(rec, "group"))
+            Continue
+         hex := Field(rec, "hexcode")
+         If hex = "" || seen.Has(hex)
+            Continue
+         seen[hex] := true
+         ch := "", hx := ""
+         Try {
+            For h in StrSplit(hex, "-")
+               cp := Integer("0x" h), ch .= Chr(cp), hx .= (hx = "" ? "" : " ") Format("U+{:04X}", cp)
+         } Catch
+            Continue
+         kw := "icon openmoji " StrReplace(Field(rec, "subgroups"), "-", " ")
+         For t in [Field(rec, "tags"), Field(rec, "openmoji_tags")]
+            If t != ""
+               kw .= " " StrReplace(t, ",", "")
+         list.Push({ch: ch, hx: hx, name: StrTitle(Field(rec, "annotation")), kw: kw, grp: groups[g]
+            , fl: Field(rec, "skintone") != "" ? 1 : 0})
+      }
+      Return list
    }
 
    /**
     * Read a Fluent System Icons style JSON name map. Names look like ic_fluent_<words>_<size>_<style>[_<variant>],
     * with the same icon drawn at several design sizes. Only one size is kept per icon (24 preferred, then 20,
     * 28, 32, 16, 48, 12, 10), since they look alike in the grid. Language variants (e.g. _bg) are kept.
-    * @param {String} file Path to the .json file
+    * @param {String} txt Contents of the .json file
     * @returns {Array} [{cp, name, kw}] in file order
     */
-   Static ParseIconJson(file) {
+   Static ParseIconJson(txt) {
       Static pref := Map(24, 1, 20, 2, 28, 3, 32, 4, 16, 5, 48, 6, 12, 7, 10, 8)
       best := Map(), list := []
-      Loop Parse FileRead(file, "UTF-8"), "`n", "`r" {
+      Loop Parse txt, "`n", "`r" {
          If !RegExMatch(A_LoopField, '"([^"]+)"\s*:\s*(\d+)', &m)
             Continue
          cp := Integer(m[2]), raw := RegExReplace(m[1], "^ic_fluent_")
@@ -511,6 +552,7 @@ class UniBrowser {
    static ini := A_ScriptDir "\UnicodeBrowser.ini"
    static main := 0, grid := 0, edFilter := 0, btnClear := 0, btnBack := 0, btnForward := 0
    static chkSkin := 0, chkBounds := 0, chkRecents := 0, txtInfo := 0, txtMetrics := 0, btnCopy := 0, btnPng := 0, btnSavePng := 0
+   static lblPngClr := 0, edPngClr := 0   ; PNG glyph color (hex RRGGBB), saved to the ini on exit
    static tmr := 0
    static searchHistory := [], historyPos := 0, navigatingHistory := false
    static recent := [], maxRecent := 100   ; copy history: entry indexes, oldest first, latest at the end
@@ -669,6 +711,9 @@ class UniBrowser {
       this.btnCopy         := g.AddButton("Default x0 y0 w" 80 " h" 20, "Copy")
       this.btnPng          := g.AddButton("x0 y0 w" 80 " h" 20, "Copy PNG")
       this.btnSavePng      := g.AddButton("x0 y0 w" 80 " h" 20, "Save PNG...")
+      this.lblPngClr       := g.AddText("x0 y0 w" 62 " h" 16, "PNG color:")
+      this.edPngClr        := g.AddEdit("x0 y0 w" 64 " h" 20 " Limit8 Background" this.clrEntry, IniRead(this.ini, "Settings", "PNG Color", "000000"))
+      this.Dark(this.edPngClr.Hwnd, "DarkMode_CFD") ; Color
       this.Dark(this.edFilter.Hwnd, "DarkMode_CFD") ; Color
       this.Dark(this.btnClear.Hwnd) ; Color
       this.Dark(this.btnBack.Hwnd) ; Color
@@ -1426,7 +1471,7 @@ class UniBrowser {
       this.ClientSize(this.main.Hwnd, &w, &h)   ; physical pixels
       if !w || !h
          return
-      pad := this.S(8), topH := this.S(44), botH := this.S(72), mw := this.S(230)
+      pad := this.S(8), topH := this.S(44), botH := this.S(72), mw := this.S(150)   ; mw = metrics column: fits "Width 123.4   Trailing 123.4"
       navW := this.S(28), navGap := this.S(3), rowH := this.S(28), filterX := pad + 2 * (navW + navGap)
       chkH := this.S(15), chkY := pad + (rowH - chkH) // 2   ; fixed design height: never read back from the control
       cpW := this.S(80)
@@ -1445,7 +1490,9 @@ class UniBrowser {
          [this.chkRecents, rx, chkY, this.S(92), chkH],
          [this.lstGroup,   pad, topH, lstW, midH],
          [this.grid,       gx, topH, Max(1, w - gx), midH],
-         [this.txtInfo,    pad, by, Max(1, w - pad * 4 - cpW - mw), bh],
+         [this.txtInfo,    pad, by, Max(1, w - pad * 4 - cpW - mw), bh - this.S(22)],   ; 3 rows; the 4th holds the PNG color
+         [this.lblPngClr,  pad, by + bh - this.S(19), this.S(62), this.S(16)],
+         [this.edPngClr,   pad + this.S(64), by + bh - this.S(21), this.S(64), this.S(20)],
          [this.txtMetrics, w - pad * 2 - cpW - mw, by, mw, bh],
          [this.btnCopy,    w - pad - cpW, by, cpW, this.S(20)],
          [this.btnPng,     w - pad - cpW, by + this.S(21), cpW, this.S(20)],
@@ -2115,8 +2162,12 @@ class UniBrowser {
       if !this.res.Length
          return
       i := this.res[this.sel ? this.sel : 1]
-      if UniData.Fn[i]
-         return this.CopyPng()
+      ; Icon-font glyphs (private-use code points) mean nothing as text, so copy their image instead.
+      ; (Call and return separately: in v2.1 "return f()" is an error when f returns nothing.)
+      if UniData.Fn[i] {
+         this.CopyPng()
+         return
+      }
       A_Clipboard := UniData.Ch[i]
       this.AddRecent(i)
       ToolTip("Copied: " UniData.Nm[i])
@@ -2126,7 +2177,7 @@ class UniBrowser {
    /**
     * Copy PNG button Click handler: render the selected character (or the first result) as a 512 x 512 image and
     * put it on the clipboard twice: as "PNG" (transparent background) and as CF_DIB (white background) for apps
-    * that do not accept PNG. The glyph color comes from the ini's "PNG Color" (default 000000).
+    * that do not accept PNG. The glyph color comes from the PNG color box (see PngColor).
     * @returns {unset?}
     */
    static CopyPng(*) {
@@ -2216,7 +2267,7 @@ class UniBrowser {
          props.dpiX := props.dpiY := 96
          ComCall(13, this._d2d, "Ptr", bmp, "Ptr", props, "Ptr*", &rt)   ; ID2D1Factory::CreateWicBitmapRenderTarget
          ComCall(34, rt, "Int", 2, "Int")                                ; SetTextAntialiasMode(GRAYSCALE): no ClearType on alpha (void)
-         br := D2D.CreateSolidColorBrush(rt, this._FloatColor(IniRead(this.ini, "Settings", "PNG Color", "000000")))
+         br := D2D.CreateSolidColorBrush(rt, this._FloatColor(this.PngColor()))
          mtx := Buffer(24)
 
          ; pass 1: transparent background -> PNG
@@ -2298,7 +2349,19 @@ class UniBrowser {
     * OnExit handler: save the client size to the ini. Skipped while minimized or maximized so the
     * last normal size is kept.
     */
+   /**
+    * Glyph color for PNG export, from the PNG color box (or the ini before the box exists). Accepts RRGGBB with
+    * an optional "#" or "0x" prefix; anything else gives black.
+    * @returns {String} Six uppercase hex digits, e.g. "0078D7"
+    */
+   static PngColor() {
+      v := this.edPngClr ? Trim(this.edPngClr.Value) : IniRead(this.ini, "Settings", "PNG Color", "000000")
+      v := RegExReplace(v, "i)^(#|0x)")
+      return v ~= "^[0-9A-Fa-f]{6}$" ? StrUpper(v) : "000000"
+   }
+
    static SaveSize(*) {
+      try IniWrite(this.PngColor(), this.ini, "Settings", "PNG Color")   ; saved even when minimized or maximized
       try {
          if WinGetMinMax(this.main.Hwnd) != 0
             return

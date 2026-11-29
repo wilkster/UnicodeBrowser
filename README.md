@@ -60,7 +60,7 @@ Settings are stored in `UnicodeBrowser.ini` next to the script or executable. Th
 | `Font Size` | `26` | Glyph size in the grid (10–80) |
 | `Fallback Fonts` | *(empty)* | Comma-separated font families to use when no built-in Windows font has a character, e.g. `Symbola, Noto Sans Symbols 2` |
 | `Fallback First` | `0` | `1` tries the fallback fonts before the Windows fallback fonts. The primary font (Segoe UI) still wins for characters it has. |
-| `PNG Color` | `000000` | Glyph color (hex RRGGBB) for **Copy PNG**. Color emoji keep their own colors. |
+| `PNG Color` | `000000` | Glyph color (hex RRGGBB) for **Copy PNG** and **Save PNG**. Also editable in the **PNG color** box at the bottom left, which is saved on exit. Color emoji keep their own colors. |
 
 ### Why fallback fonts are needed
 
@@ -73,15 +73,16 @@ Fallback Fonts=Symbola, Noto Sans Symbols 2
 
 ## Icon fonts
 
-Icon fonts in `IconSources\` are searchable alongside Unicode characters. The repository includes [Fluent System Icons](https://github.com/microsoft/fluentui-system-icons) (Regular and Filled) and [Material Symbols](https://github.com/google/material-design-icons) (Outlined and Rounded). The fonts are loaded privately, so they don't need to be installed.
+Icon fonts in `IconSources\` are searchable alongside Unicode characters. The repository includes [Fluent System Icons](https://github.com/microsoft/fluentui-system-icons) (Regular and Filled), [Material Symbols](https://github.com/google/material-design-icons) (Outlined and Rounded) and the color emoji font [OpenMoji](https://openmoji.org). The fonts are loaded privately, so they don't need to be installed.
 
 - Each font is a group in the left panel, e.g. *Fluent System Icons Regular* or *Material Symbols Rounded*. Searching for `icon` finds icons only.
 - Fluent ships each icon at several design sizes. Only one is shown per icon, preferring the 24 px version.
+- From OpenMoji, only the extras are added, since the standard emoji are already shown with Segoe UI Emoji. *OpenMoji Extras* holds OpenMoji's own color designs (brands, UI elements, healthcare, emergency, climate and more). *OpenMoji Unicode Extras* holds Unicode characters and sequences that only OpenMoji draws as emoji, such as subdivision flags. Search `openmoji` to find them all.
 - Icons sit on private-use code points that only mean something in their own font, so **Copy** is disabled for them. Use **Copy PNG**; double-click and right-click on an icon also copy it as an image.
 
 To add another icon font, put the `.ttf` or `.otf` anywhere under `IconSources\` with a name map that has the same base name:
 
-- `<font>.json`: a JSON object of `"name": codepoint` (decimal), as shipped with Fluent System Icons
+- `<font>.json`: a JSON object of `"name": codepoint` (decimal), as shipped with Fluent System Icons, or OpenMoji's `openmoji.json` renamed to match the font
 - `<font>.codepoints`: lines of `name hex`, as shipped with Material Symbols
 
 ## Data sources
@@ -115,3 +116,9 @@ The character data is downloaded from the Unicode Consortium once and cached in 
 Copyright © 2026 Tom Wilkason. <!-- TODO: choose a license and add a LICENSE file -->
 
 Unicode data files are © Unicode, Inc. and are distributed under the [Unicode License](https://www.unicode.org/license.txt).
+
+Icon fonts in `IconSources\` keep their own licenses (a copy is in each folder):
+
+- Fluent System Icons © Microsoft Corporation, MIT License
+- Material Symbols © Google, Apache License 2.0
+- All emojis designed by [OpenMoji](https://openmoji.org), the open-source emoji and icon project. License: [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)
