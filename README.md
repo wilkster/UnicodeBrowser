@@ -41,6 +41,7 @@ A fast, searchable Unicode and emoji browser for Windows, written in AutoHotkey 
 | Select a character | Click it, or use the arrow keys |
 | Copy the selected character | Double-click, right-click, Enter, or the **Copy** button |
 | Copy the character as a 512×512 image | The **Copy PNG** button (PNG with a transparent background, plus a white-background bitmap for apps that don't accept PNG) |
+| Save the character as a 512×512 PNG file | The **Save PNG...** button. The file name defaults to the character's name, in the folder you saved to last. |
 | Scroll | Mouse wheel over the grid, or the scroll bar |
 | Clear the search | The ✖ button, or Ctrl+Backspace in the search box |
 | Previous or next search | The ← and → buttons |

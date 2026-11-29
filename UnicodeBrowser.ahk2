@@ -510,7 +510,7 @@ class UniBrowser {
    static dpi := 96, sc := 96 / 72, lw := 1, starting := true   ; dpi/sc/lw are set from the active monitor in Start, then kept current by OnDpiChanged
    static ini := A_ScriptDir "\UnicodeBrowser.ini"
    static main := 0, grid := 0, edFilter := 0, btnClear := 0, btnBack := 0, btnForward := 0
-   static chkSkin := 0, chkBounds := 0, chkRecents := 0, txtInfo := 0, txtMetrics := 0, btnCopy := 0, btnPng := 0
+   static chkSkin := 0, chkBounds := 0, chkRecents := 0, txtInfo := 0, txtMetrics := 0, btnCopy := 0, btnPng := 0, btnSavePng := 0
    static tmr := 0
    static searchHistory := [], historyPos := 0, navigatingHistory := false
    static recent := [], maxRecent := 100   ; copy history: entry indexes, oldest first, latest at the end
@@ -666,8 +666,9 @@ class UniBrowser {
       this.txtInfo         := g.AddText("x0 y0 w" 75 " h" 60 " 0x80")   ; SS_NOPREFIX: keep '&'
       this.txtInfo.Value   := "Please Wait..."
       this.txtMetrics      := g.AddText("x0 y0 w" 230 " h" 60 " 0x80")
-      this.btnCopy         := g.AddButton("Default x0 y0 w" 80 " h" 29, "Copy")
-      this.btnPng          := g.AddButton("x0 y0 w" 80 " h" 29, "Copy PNG")
+      this.btnCopy         := g.AddButton("Default x0 y0 w" 80 " h" 20, "Copy")
+      this.btnPng          := g.AddButton("x0 y0 w" 80 " h" 20, "Copy PNG")
+      this.btnSavePng      := g.AddButton("x0 y0 w" 80 " h" 20, "Save PNG...")
       this.Dark(this.edFilter.Hwnd, "DarkMode_CFD") ; Color
       this.Dark(this.btnClear.Hwnd) ; Color
       this.Dark(this.btnBack.Hwnd) ; Color
@@ -675,6 +676,7 @@ class UniBrowser {
       this.Dark(this.chkSkin.Hwnd) ; Color
       this.Dark(this.btnCopy.Hwnd) ; Color
       this.Dark(this.btnPng.Hwnd) ; Color
+      this.Dark(this.btnSavePng.Hwnd) ; Color
       this.Dark(this.chkBounds.Hwnd) ; Color
       this.Dark(this.chkRecents.Hwnd) ; Color
       this.Dark(this.lstGroup.Hwnd) ; Color
@@ -688,6 +690,7 @@ class UniBrowser {
       this.chkSkin.OnEvent("Click", this.Refilter.Bind(this))
       this.btnCopy.OnEvent("Click", this.CopySelected.Bind(this))
       this.btnPng.OnEvent("Click", this.CopyPng.Bind(this))
+      this.btnSavePng.OnEvent("Click", this.SavePng.Bind(this))
       this.chkBounds.OnEvent("Click", this.OnBounds.Bind(this))
       this.chkRecents.OnEvent("Click", this.OnRecents.Bind(this))
       this.lstGroup.OnEvent("Change", this.OnGroup.Bind(this))
@@ -1444,8 +1447,9 @@ class UniBrowser {
          [this.grid,       gx, topH, Max(1, w - gx), midH],
          [this.txtInfo,    pad, by, Max(1, w - pad * 4 - cpW - mw), bh],
          [this.txtMetrics, w - pad * 2 - cpW - mw, by, mw, bh],
-         [this.btnCopy,    w - pad - cpW, by, cpW, this.S(29)],
-         [this.btnPng,     w - pad - cpW, by + this.S(33), cpW, this.S(29)]
+         [this.btnCopy,    w - pad - cpW, by, cpW, this.S(20)],
+         [this.btnPng,     w - pad - cpW, by + this.S(21), cpW, this.S(20)],
+         [this.btnSavePng, w - pad - cpW, by + this.S(42), cpW, this.S(20)]
       ]
 
       hdwp := DllCall("BeginDeferWindowPos", "Int", items.Length, "Ptr")
@@ -2130,7 +2134,7 @@ class UniBrowser {
          return
       i := this.res[this.sel ? this.sel : 1]
       try {
-         this.GlyphToClipboard(i, 512)
+         this.RenderPng(i, 512)
          this.AddRecent(i)
          ToolTip("Copied PNG: " UniData.Nm[i])
       } catch as err
@@ -2139,15 +2143,49 @@ class UniBrowser {
    }
 
    /**
-    * Render an entry into a square WIC bitmap with Direct2D and put it on the clipboard as PNG and CF_DIB.
+    * Save PNG button Click handler: ask for a file name (defaulting to the character's name, in the folder used
+    * last time) and save the selected character (or the first result) as a 512 x 512 PNG with a transparent
+    * background, same rendering as Copy PNG.
+    * @returns {unset?}
+    */
+   static SavePng(*) {
+      if !this.res.Length || !this._dw
+         return
+      i := this.res[this.sel ? this.sel : 1]
+      dir := IniRead(this.ini, "Settings", "PNG Folder", "")
+      if dir = "" || !DirExist(dir)
+         dir := A_MyDocuments
+      name := Trim(RegExReplace(UniData.Nm[i], '[\\/:*?"<>|]+', " "))
+      this.main.Opt("+OwnDialogs")   ; modal to the browser window
+      file := FileSelect("S16", dir "\" (name != "" ? name : "glyph") ".png", "Save PNG", "PNG Images (*.png)")   ; S16 = save, confirm overwrite
+      if file = ""
+         return
+      if !(file ~= "i)\.png$")
+         file .= ".png"
+      try {
+         this.RenderPng(i, 512, file)
+         SplitPath(file, &fname, &fdir)
+         IniWrite(fdir, this.ini, "Settings", "PNG Folder")
+         ToolTip("Saved " fname)
+      } catch as err {
+         try FileDelete(file)   ; don't leave a partly written file behind
+         ToolTip("Save PNG failed: " err.Message)
+      }
+      SetTimer(ToolTip, -1500)
+   }
+
+   /**
+    * Render an entry into a square WIC bitmap with Direct2D, then either put it on the clipboard as PNG and
+    * CF_DIB, or save it as a PNG file.
     * The text is laid out at 3/4 of the image size, then scaled and moved so its ink is centered and fits in the
     * image with a margin. Small glyphs are enlarged at most 1.5x, so a period does not turn into a big dot.
     * @param {Integer} e Entry index (icons are drawn with their icon font)
     * @param {Integer} px Image width and height in pixels
+    * @param {String} [file=""] PNG file to write (overwritten if it exists). "" = copy to the clipboard instead.
     * @returns {unset?}
-    * @throws {Error} If any COM or clipboard call fails
+    * @throws {Error} If any COM, file or clipboard call fails
     */
-   static GlyphToClipboard(e, px) {
+   static RenderPng(e, px, file := "") {
       static GUID(str) => (b := Buffer(16), DllCall("ole32\CLSIDFromString", "Str", str, "Ptr", b, "HRESULT"), b)
       wic := ComObject("{CACAF262-9370-4615-A13B-9F5539DA4C0A}", "{EC5EC8A9-C395-4314-9C77-54D7A935FF70}")   ; WICImagingFactory
       fmt := lay := bmp := rt := br := enc := frame := stm := hDib := hPng := 0
@@ -2190,7 +2228,10 @@ class UniBrowser {
          if hr := D2D.EndDraw(rt) & 0xFFFFFFFF
             throw OSError(hr, , "EndDraw")
 
-         DllCall("ole32\CreateStreamOnHGlobal", "Ptr", 0, "Int", false, "Ptr*", &stm, "HRESULT")   ; keep the HGLOBAL on release
+         if file != ""   ; STGM_CREATE | STGM_WRITE, FILE_ATTRIBUTE_NORMAL, create
+            DllCall("shlwapi\SHCreateStreamOnFileEx", "WStr", file, "UInt", 0x1001, "UInt", 0x80, "Int", true, "Ptr", 0, "Ptr*", &stm, "HRESULT")
+         else
+            DllCall("ole32\CreateStreamOnHGlobal", "Ptr", 0, "Int", false, "Ptr*", &stm, "HRESULT")   ; keep the HGLOBAL on release
          ComCall(8, wic, "Ptr", GUID("{1B7CFAF4-713F-473C-BBCD-6137425FAEAF}"), "Ptr", 0, "Ptr*", &enc)   ; CreateEncoder(PNG)
          ComCall(3, enc, "Ptr", stm, "Int", 2)                           ; Initialize(stream, WICBitmapEncoderNoCache)
          ComCall(10, enc, "Ptr*", &frame, "Ptr", 0)                      ; CreateNewFrame
@@ -2201,6 +2242,8 @@ class UniBrowser {
          ComCall(11, frame, "Ptr", bmp, "Ptr", 0)                        ; WriteSource (converts from premultiplied)
          ComCall(12, frame, "Int")                                       ; Commit frame
          ComCall(11, enc, "Int")                                         ; Commit encoder
+         if file != ""
+            return   ; saved; finally releases the stream, which closes the file
          DllCall("ole32\GetHGlobalFromStream", "Ptr", stm, "Ptr*", &hPng, "HRESULT")
 
          ; pass 2: white background, drawn upside down so the rows come out in bottom-up DIB order
