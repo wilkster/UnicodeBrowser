@@ -620,7 +620,7 @@ class UniBrowser {
     * sizes in between is simply overwritten; only its font rescaling is kept.
     * @returns {unset?}
     */
-   static AfterDpiChange() {
+   static AfterDpiChange(*) {
       this.main.Opt("+MinSize640x400")
       ; this.SetWindowIcon(this.main.Hwnd, A_ScriptDir "\tray.ico")
       this.Arrange()
