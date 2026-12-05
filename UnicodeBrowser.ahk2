@@ -553,6 +553,8 @@ class UniBrowser {
    static main := 0, grid := 0, edFilter := 0, btnClear := 0, btnBack := 0, btnForward := 0
    static chkSkin := 0, chkBounds := 0, chkRecents := 0, txtInfo := 0, txtMetrics := 0, btnCopy := 0, btnPng := 0, btnSavePng := 0
    static lblPngClr := 0, edPngClr := 0   ; PNG glyph color (hex RRGGBB), saved to the ini on exit
+   static lblPngSize := 0, edPngSize := 0 ; PNG width = height in pixels (longer side when trimmed), saved on exit
+   static chkPngTrim := 0, lblPngMargin := 0, edPngMargin := 0   ; trim PNGs to the ink plus a margin in pixels, saved on exit
    static tmr := 0
    static searchHistory := [], historyPos := 0, navigatingHistory := false
    static recent := [], maxRecent := 100   ; copy history: entry indexes, oldest first, latest at the end
@@ -714,6 +716,17 @@ class UniBrowser {
       this.lblPngClr       := g.AddText("x0 y0 w" 62 " h" 16, "PNG color:")
       this.edPngClr        := g.AddEdit("x0 y0 w" 64 " h" 20 " Limit8 Background" this.clrEntry, IniRead(this.ini, "Settings", "PNG Color", "000000"))
       this.Dark(this.edPngClr.Hwnd, "DarkMode_CFD") ; Color
+      this.lblPngSize      := g.AddText("x0 y0 w" 30 " h" 16, "Size:")
+      this.edPngSize       := g.AddEdit("x0 y0 w" 48 " h" 20 " Number Limit4 Background" this.clrEntry, IniRead(this.ini, "Settings", "PNG Size", 512))
+      this.Dark(this.edPngSize.Hwnd, "DarkMode_CFD") ; Color
+      this.chkPngTrim      := g.AddCheckbox("x0 y0 w" 48, "Trim")
+      this.chkPngTrim.Value := IniRead(this.ini, "Settings", "PNG Trim", false)
+      this.Dark(this.chkPngTrim.Hwnd) ; Color
+      this.lblPngMargin    := g.AddText("x0 y0 w" 46 " h" 16, "Margin:")
+      this.edPngMargin     := g.AddEdit("x0 y0 w" 36 " h" 20 " Number Limit3 Background" this.clrEntry, IniRead(this.ini, "Settings", "PNG Margin", 2))
+      this.Dark(this.edPngMargin.Hwnd, "DarkMode_CFD") ; Color
+      this.edPngMargin.Enabled := this.chkPngTrim.Value   ; the margin only applies to trimmed images
+      this.chkPngTrim.OnEvent("Click", (ctl, *) => this.edPngMargin.Enabled := ctl.Value)
       this.Dark(this.edFilter.Hwnd, "DarkMode_CFD") ; Color
       this.Dark(this.btnClear.Hwnd) ; Color
       this.Dark(this.btnBack.Hwnd) ; Color
@@ -1493,6 +1506,11 @@ class UniBrowser {
          [this.txtInfo,    pad, by, Max(1, w - pad * 4 - cpW - mw), bh - this.S(22)],   ; 3 rows; the 4th holds the PNG color
          [this.lblPngClr,  pad, by + bh - this.S(19), this.S(62), this.S(16)],
          [this.edPngClr,   pad + this.S(64), by + bh - this.S(21), this.S(64), this.S(20)],
+         [this.lblPngSize, pad + this.S(140), by + bh - this.S(19), this.S(30), this.S(16)],
+         [this.edPngSize,  pad + this.S(172), by + bh - this.S(21), this.S(48), this.S(20)],
+         [this.chkPngTrim, pad + this.S(232), by + bh - this.S(18), this.S(48), this.S(15)],
+         [this.lblPngMargin, pad + this.S(288), by + bh - this.S(19), this.S(46), this.S(16)],
+         [this.edPngMargin,  pad + this.S(336), by + bh - this.S(21), this.S(36), this.S(20)],
          [this.txtMetrics, w - pad * 2 - cpW - mw, by, mw, bh],
          [this.btnCopy,    w - pad - cpW, by, cpW, this.S(20)],
          [this.btnPng,     w - pad - cpW, by + this.S(21), cpW, this.S(20)],
@@ -2175,7 +2193,8 @@ class UniBrowser {
    }
 
    /**
-    * Copy PNG button Click handler: render the selected character (or the first result) as a 512 x 512 image and
+    * Copy PNG button Click handler: render the selected character (or the first result) as a square image (size
+    * from the Size box, see PngSize) and
     * put it on the clipboard twice: as "PNG" (transparent background) and as CF_DIB (white background) for apps
     * that do not accept PNG. The glyph color comes from the PNG color box (see PngColor).
     * @returns {unset?}
@@ -2185,7 +2204,7 @@ class UniBrowser {
          return
       i := this.res[this.sel ? this.sel : 1]
       try {
-         this.RenderPng(i, 512)
+         this.RenderPng(i, this.PngSize(), , this.chkPngTrim.Value, this.PngMargin())
          this.AddRecent(i)
          ToolTip("Copied PNG: " UniData.Nm[i])
       } catch as err
@@ -2195,7 +2214,7 @@ class UniBrowser {
 
    /**
     * Save PNG button Click handler: ask for a file name (defaulting to the character's name, in the folder used
-    * last time) and save the selected character (or the first result) as a 512 x 512 PNG with a transparent
+    * last time) and save the selected character (or the first result) as a square PNG (see PngSize) with a transparent
     * background, same rendering as Copy PNG.
     * @returns {unset?}
     */
@@ -2214,7 +2233,7 @@ class UniBrowser {
       if !(file ~= "i)\.png$")
          file .= ".png"
       try {
-         this.RenderPng(i, 512, file)
+         this.RenderPng(i, this.PngSize(), file, this.chkPngTrim.Value, this.PngMargin())
          SplitPath(file, &fname, &fdir)
          IniWrite(fdir, this.ini, "Settings", "PNG Folder")
          ToolTip("Saved " fname)
@@ -2226,17 +2245,21 @@ class UniBrowser {
    }
 
    /**
-    * Render an entry into a square WIC bitmap with Direct2D, then either put it on the clipboard as PNG and
-    * CF_DIB, or save it as a PNG file.
-    * The text is laid out at 3/4 of the image size, then scaled and moved so its ink is centered and fits in the
-    * image with a margin. Small glyphs are enlarged at most 1.5x, so a period does not turn into a big dot.
+    * Render an entry into a WIC bitmap with Direct2D, then either put it on the clipboard as PNG and CF_DIB, or
+    * save it as a PNG file.
+    * The text is laid out at 3/4 of the image size and its ink box measured (overhang metrics). Square image:
+    * the ink is scaled to fit 7/8 of it and centered; small glyphs are enlarged at most 1.5x, so a period does
+    * not turn into a big dot. Trimmed image: the image is the ink box plus the margin on each side, scaled so
+    * its longer side is px. A glyph with no ink (e.g. a space) always gives a square image.
     * @param {Integer} e Entry index (icons are drawn with their icon font)
-    * @param {Integer} px Image width and height in pixels
+    * @param {Integer} px Image width and height in pixels; the longer side when trimmed
     * @param {String} [file=""] PNG file to write (overwritten if it exists). "" = copy to the clipboard instead.
+    * @param {Boolean} [trim=false] Crop the image to the ink plus margin
+    * @param {Integer} [margin=0] Pixels between the ink and the image edge when trimmed
     * @returns {unset?}
     * @throws {Error} If any COM, file or clipboard call fails
     */
-   static RenderPng(e, px, file := "") {
+   static RenderPng(e, px, file := "", trim := false, margin := 0) {
       static GUID(str) => (b := Buffer(16), DllCall("ole32\CLSIDFromString", "Str", str, "Ptr", b, "HRESULT"), b)
       wic := ComObject("{CACAF262-9370-4615-A13B-9F5539DA4C0A}", "{EC5EC8A9-C395-4314-9C77-54D7A935FF70}")   ; WICImagingFactory
       fmt := lay := bmp := rt := br := enc := frame := stm := hDib := hPng := 0
@@ -2250,16 +2273,25 @@ class UniBrowser {
             fmt := this.NewFormat(this.PickFormat(s) = this.fmtEmoji ? this.EmojiFont : this.Font, em)
          lay := D2D.CreateTextLayout(this._dw, s, fmt, px, px)
          o := D2D.GetOverhangMetrics(lay)
+         inkL := -o.left, inkT := -o.top                                      ; ink box in layout coordinates
          inkW := px + o.left + o.right, inkH := px + o.top + o.bottom
-         if inkW > 0 && inkH > 0 {
-            sc := Min(1.5, (px * 0.875) / Max(inkW, inkH))
-            cx := (px + o.right - o.left) / 2, cy := (px + o.bottom - o.top) / 2   ; ink center in layout coordinates
-         } else
-            sc := 1, cx := cy := px / 2   ; nothing visible (e.g. a space): leave it centered as laid out
-         dx := px / 2 - sc * cx, dy := px / 2 - sc * cy
+         w := h := px
+         if inkW > 0 && inkH > 0 && trim {
+            m := Max(0, Min(margin, (px - 1) // 2))                           ; leave at least 1 px for the ink
+            sc := (px - 2 * m) / Max(inkW, inkH)                              ; longer ink side + margins = px
+            sw := inkW * sc, sh := inkH * sc                                  ; scaled ink size
+            w := Min(px, Ceil(sw - 0.01) + 2 * m), h := Min(px, Ceil(sh - 0.01) + 2 * m)
+            dx := (w - sw) / 2 - sc * inkL, dy := (h - sh) / 2 - sc * inkT    ; ink centered (sub-pixel) in the image
+         } else {
+            if inkW > 0 && inkH > 0
+               sc := Min(1.5, (px * 0.875) / Max(inkW, inkH)), cx := inkL + inkW / 2, cy := inkT + inkH / 2
+            else
+               sc := 1, cx := cy := px / 2   ; nothing visible (e.g. a space): leave it centered as laid out
+            dx := px / 2 - sc * cx, dy := px / 2 - sc * cy
+         }
 
          ; 32bpp premultiplied BGRA WIC bitmap and a Direct2D target that draws into it
-         ComCall(17, wic, "UInt", px, "UInt", px, "Ptr", GUID("{6FDDC324-4E03-4BFE-B185-3D77768DC910}")   ; CreateBitmap, 32bppPBGRA
+         ComCall(17, wic, "UInt", w, "UInt", h, "Ptr", GUID("{6FDDC324-4E03-4BFE-B185-3D77768DC910}")   ; CreateBitmap, 32bppPBGRA
             , "Int", 2, "Ptr*", &bmp)                                                                      ;   WICBitmapCacheOnLoad
          props := D2D1_RENDER_TARGET_PROPERTIES()
          props.pixelFormat.format := 87      ; DXGI_FORMAT_B8G8R8A8_UNORM
@@ -2287,7 +2319,7 @@ class UniBrowser {
          ComCall(3, enc, "Ptr", stm, "Int", 2)                           ; Initialize(stream, WICBitmapEncoderNoCache)
          ComCall(10, enc, "Ptr*", &frame, "Ptr", 0)                      ; CreateNewFrame
          ComCall(3, frame, "Ptr", 0)                                     ; Initialize
-         ComCall(4, frame, "UInt", px, "UInt", px)                       ; SetSize
+         ComCall(4, frame, "UInt", w, "UInt", h)                         ; SetSize
          pf := GUID("{6FDDC324-4E03-4BFE-B185-3D77768DC90F}")            ; 32bppBGRA (straight alpha, what PNG stores)
          ComCall(6, frame, "Ptr", pf)                                    ; SetPixelFormat
          ComCall(11, frame, "Ptr", bmp, "Ptr", 0)                        ; WriteSource (converts from premultiplied)
@@ -2300,15 +2332,15 @@ class UniBrowser {
          ; pass 2: white background, drawn upside down so the rows come out in bottom-up DIB order
          D2D.BeginDraw(rt)
          D2D.Clear(rt, this._FloatColor("0xFFFFFF"))
-         NumPut("Float", sc, "Float", 0, "Float", 0, "Float", -sc, "Float", dx, "Float", px - dy, mtx)
+         NumPut("Float", sc, "Float", 0, "Float", 0, "Float", -sc, "Float", dx, "Float", h - dy, mtx)
          ComCall(30, rt, "Ptr", mtx, "Int")
          D2D.DrawTextLayout(rt, 0, 0, lay, br, 4)
          if hr := D2D.EndDraw(rt) & 0xFFFFFFFF
             throw OSError(hr, , "EndDraw")
-         stride := px * 4, size := stride * px
+         stride := w * 4, size := stride * h   ; 32bpp rows need no padding
          hDib := DllCall("GlobalAlloc", "UInt", 2, "UPtr", 40 + size, "Ptr")   ; GMEM_MOVEABLE
          p := DllCall("GlobalLock", "Ptr", hDib, "Ptr")
-         NumPut("UInt", 40, "Int", px, "Int", px, "UShort", 1, "UShort", 32, "UInt", 0, "UInt", size, p)   ; BITMAPINFOHEADER, BI_RGB
+         NumPut("UInt", 40, "Int", w, "Int", h, "UShort", 1, "UShort", 32, "UInt", 0, "UInt", size, p)   ; BITMAPINFOHEADER, BI_RGB
          DllCall("RtlZeroMemory", "Ptr", p + 24, "UPtr", 16)             ; resolution and palette fields
          ComCall(7, bmp, "Ptr", 0, "UInt", stride, "UInt", size, "Ptr", p + 40)   ; IWICBitmapSource::CopyPixels
          DllCall("GlobalUnlock", "Ptr", hDib)
@@ -2346,9 +2378,31 @@ class UniBrowser {
    }
 
    /**
-    * OnExit handler: save the client size to the ini. Skipped while minimized or maximized so the
-    * last normal size is kept.
+    * Width and height of exported PNGs, from the Size box (or the ini before the box exists), clamped to
+    * 16-4096 pixels; a blank or non-numeric value gives 512. The box itself is corrected to the value used.
+    * @returns {Integer}
     */
+   static PngSize() {
+      v := this.edPngSize ? Trim(this.edPngSize.Value) : IniRead(this.ini, "Settings", "PNG Size", 512)
+      n := IsInteger(v) ? Max(16, Min(4096, Integer(v))) : 512
+      if this.edPngSize && String(n) != v
+         this.edPngSize.Value := n
+      return n
+   }
+
+   /**
+    * Margin in pixels around the ink of a trimmed PNG, from the Margin box (or the ini before the box exists),
+    * clamped to 0-999; a blank or non-numeric value gives 2. RenderPng also keeps it below half the size.
+    * @returns {Integer}
+    */
+   static PngMargin() {
+      v := this.edPngMargin ? Trim(this.edPngMargin.Value) : IniRead(this.ini, "Settings", "PNG Margin", 2)
+      n := IsInteger(v) ? Max(0, Min(999, Integer(v))) : 2
+      if this.edPngMargin && String(n) != v
+         this.edPngMargin.Value := n
+      return n
+   }
+
    /**
     * Glyph color for PNG export, from the PNG color box (or the ini before the box exists). Accepts RRGGBB with
     * an optional "#" or "0x" prefix; anything else gives black.
@@ -2360,8 +2414,15 @@ class UniBrowser {
       return v ~= "^[0-9A-Fa-f]{6}$" ? StrUpper(v) : "000000"
    }
 
+   /**
+    * OnExit handler: save the PNG color and size, and the client size, to the ini. The window size is skipped
+    * while minimized or maximized so the last normal size is kept.
+    */
    static SaveSize(*) {
       try IniWrite(this.PngColor(), this.ini, "Settings", "PNG Color")   ; saved even when minimized or maximized
+      try IniWrite(this.PngSize(), this.ini, "Settings", "PNG Size")
+      try IniWrite(this.chkPngTrim.Value, this.ini, "Settings", "PNG Trim")
+      try IniWrite(this.PngMargin(), this.ini, "Settings", "PNG Margin")
       try {
          if WinGetMinMax(this.main.Hwnd) != 0
             return

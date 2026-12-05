@@ -40,8 +40,8 @@ A fast, searchable Unicode and emoji browser for Windows, written in AutoHotkey 
 | --- | --- |
 | Select a character | Click it, or use the arrow keys |
 | Copy the selected character | Double-click, right-click, Enter, or the **Copy** button |
-| Copy the character as a 512×512 image | The **Copy PNG** button (PNG with a transparent background, plus a white-background bitmap for apps that don't accept PNG) |
-| Save the character as a 512×512 PNG file | The **Save PNG...** button. The file name defaults to the character's name, in the folder you saved to last. |
+| Copy the character as a square image (512×512 by default) | The **Copy PNG** button (PNG with a transparent background, plus a white-background bitmap for apps that don't accept PNG) |
+| Save the character as a square PNG file | The **Save PNG...** button. The file name defaults to the character's name, in the folder you saved to last. |
 | Scroll | Mouse wheel over the grid, or the scroll bar |
 | Clear the search | The ✖ button, or Ctrl+Backspace in the search box |
 | Previous or next search | The ← and → buttons |
@@ -61,6 +61,9 @@ Settings are stored in `UnicodeBrowser.ini` next to the script or executable. Th
 | `Fallback Fonts` | *(empty)* | Comma-separated font families to use when no built-in Windows font has a character, e.g. `Symbola, Noto Sans Symbols 2` |
 | `Fallback First` | `0` | `1` tries the fallback fonts before the Windows fallback fonts. The primary font (Segoe UI) still wins for characters it has. |
 | `PNG Color` | `000000` | Glyph color (hex RRGGBB) for **Copy PNG** and **Save PNG**. Also editable in the **PNG color** box at the bottom left, which is saved on exit. Color emoji keep their own colors. |
+| `PNG Size` | `512` | Width and height in pixels (16–4096) of **Copy PNG** and **Save PNG** images, or the longer side when trimmed. Also editable in the **Size** box next to the PNG color, which is saved on exit. |
+| `PNG Trim` | `0` | `1` crops exported images to the glyph's ink plus the margin, instead of a square. Also the **Trim** checkbox. |
+| `PNG Margin` | `2` | Pixels between the ink and the image edge when trimming. Also the **Margin** box, which is enabled only while **Trim** is checked. |
 
 ### Why fallback fonts are needed
 
