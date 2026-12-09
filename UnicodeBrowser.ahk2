@@ -1127,7 +1127,17 @@ class UniBrowser {
     * @param {String} s The string to be drawn
     * @returns {Integer} IDWriteTextFormat pointer
     */
-   static PickFormat(s) => RegExMatch(s, "[\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}\x{FE0F}\x{200D}]") ? this.fmtEmoji : this.fmt
+   static PickFormat(s) {
+      ; plain code-point scan: RegExMatch here intermittently returned no value (v2.1 alpha) while wheel-scrolling
+      i := 1, n := StrLen(s)
+      while i <= n {
+         cp := Ord(SubStr(s, i, 2))   ; a surrogate pair yields its full code point
+         if (cp >= 0x1F000 && cp <= 0x1FAFF) || (cp >= 0x2600 && cp <= 0x27BF) || cp = 0xFE0F || cp = 0x200D
+            return this.fmtEmoji
+         i += cp > 0xFFFF ? 2 : 1
+      }
+      return this.fmt
+   }
 
    /**
     * Create the HWND render target for the grid window (96 dpi, so 1 DIP = 1 pixel) and its solid color brush.
