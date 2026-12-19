@@ -35,6 +35,80 @@ TraySetIcon(A_ScriptDir "\tray.ico")
  * - 
 */
 
+; ---------------------------------------------------------------- structs (the D2D ones are in clsD2D.ahk2)
+struct RECT {
+   left  : Int32
+   top   : Int32
+   right : Int32
+   bottom: Int32
+}
+struct MONITORINFO {
+   cbSize   : UInt32 := this.Size
+   rcMonitor: RECT
+   rcWork   : RECT
+   dwFlags  : UInt32
+}
+struct SCROLLINFO {
+   cbSize   : UInt32 := this.Size
+   fMask    : UInt32
+   nMin     : Int32
+   nMax     : Int32
+   nPage    : UInt32
+   nPos     : Int32
+   nTrackPos: Int32
+}
+struct BITMAPINFOHEADER {
+   biSize         : UInt32 := this.Size
+   biWidth        : Int32
+   biHeight       : Int32
+   biPlanes       : UInt16
+   biBitCount     : UInt16
+   biCompression  : UInt32
+   biSizeImage    : UInt32
+   biXPelsPerMeter: Int32
+   biYPelsPerMeter: Int32
+   biClrUsed      : UInt32
+   biClrImportant : UInt32
+}
+struct SAFEARRAY {   ; header of a one-dimensional SAFEARRAY
+   cDims     : UInt16
+   fFeatures : UInt16
+   cbElements: UInt32
+   cLocks    : UInt32
+   pvData    : IntPtr
+   cElements : UInt32   ; rgsabound[0]
+   lLbound   : Int32
+}
+struct DWRITE_UNICODE_RANGE {
+   first: UInt32
+   last : UInt32
+}
+struct D2D1_MATRIX_3X2_F {
+   _11: Float32
+   _12: Float32
+   _21: Float32
+   _22: Float32
+   _31: Float32
+   _32: Float32
+}
+struct DWRITE_GLYPH_RUN {
+   fontFace     : IntPtr   ; IDWriteFontFace*
+   fontEmSize   : Float32
+   glyphCount   : UInt32
+   glyphIndices : IntPtr   ; UINT16*
+   glyphAdvances: IntPtr   ; FLOAT*
+   glyphOffsets : IntPtr   ; DWRITE_GLYPH_OFFSET*
+   isSideways   : Int32
+   bidiLevel    : UInt32
+}
+struct DWRITE_GLYPH_RUN_DESCRIPTION {
+   localeName  : IntPtr   ; WCHAR*
+   str         : IntPtr   ; WCHAR* (C name: string)
+   stringLength: UInt32
+   clusterMap  : IntPtr   ; UINT16*
+   textPosition: UInt32
+}
+
 /**
  * Static data store for the browser. Loads, caches and searches Unicode/emoji data.
  * Entries are held in parallel arrays (Ch, Nm, Gr, Kw, Hx, Fl, Sr) addressed by the same entry index.
@@ -43,12 +117,6 @@ TraySetIcon(A_ScriptDir "\tray.ico")
  * Fn = icon font index (0 = ordinary character).
  * Idx maps a character (VS16 stripped) to its entry index; IconIdx does the same for icons, keyed "group|character".
  */
-struct RECT {
-   left  : Int32
-   top   : Int32
-   right : Int32
-   bottom: Int32
-}
 Class UniData {
    Static Dir := A_ScriptDir "\UnicodeData"
    Static Ch := [], Nm := [], Gr := [], Kw := [], Hx := [], Fl := [], Sr := []
@@ -159,8 +227,8 @@ Class UniData {
       btn := g.AddButton("xm y+16 w90", "Cancel")
       state := {cancel: false}
       btn.OnEvent("Click", (*) => state.cancel := true)
-      try DllCall("dwmapi\DwmSetWindowAttribute", "Ptr", g.Hwnd, "Int", 20, "Int*", 1, "Int", 4, "Int")   ; dark title bar
-      try DllCall("uxtheme\SetWindowTheme", "Ptr", btn.Hwnd, "Str", "DarkMode_Explorer", "Ptr", 0)
+      try DllCall("dwmapi\DwmSetWindowAttribute", IntPtr, g.Hwnd, Int32, 20, Int32.Ptr, &on := 1, Int32, 4, Int32)   ; dark title bar
+      try DllCall("uxtheme\SetWindowTheme", IntPtr, btn.Hwnd, "Str", "DarkMode_Explorer", IntPtr, 0)
       g.Show()
 
       For i, s in need {
@@ -221,9 +289,8 @@ Class UniData {
          size := body.MaxIndex() + 1
          If size <= 0
             Return false
-         pData := NumGet(ComObjValue(body), 8 + A_PtrSize, "Ptr")   ; SAFEARRAY.pvData
          f := FileOpen(file, "w")
-         f.RawWrite(pData, size)
+         f.RawWrite(SAFEARRAY.At(ComObjValue(body)).pvData, size)
          f.Close()
          Return true
       }
@@ -596,9 +663,9 @@ class UniBrowser {
     * @returns {Integer}
     */
    static GetDPI(hwnd := 0, &hMon := 0) {
-      hMon := DllCall("MonitorFromWindow", "Ptr", hwnd || WinExist("A"), "UInt", 1, "Ptr")   ; MONITOR_DEFAULTTOPRIMARY
+      hMon := DllCall("MonitorFromWindow", IntPtr, hwnd || WinExist("A"), UInt32, 1, IntPtr)   ; MONITOR_DEFAULTTOPRIMARY
       try {
-         if !DllCall("shcore\GetDpiForMonitor", "Ptr", hMon, "Int", 0, "UInt*", &dx := 0, "UInt*", &dy := 0, "Int")   ; MDT_EFFECTIVE_DPI
+         if !DllCall("shcore\GetDpiForMonitor", IntPtr, hMon, Int32, 0, UInt32.Ptr, &dx := 0, UInt32.Ptr, &dy := 0, Int32)   ; MDT_EFFECTIVE_DPI
             return dx
       }
       return A_ScreenDPI
@@ -620,10 +687,9 @@ class UniBrowser {
     * @returns {Object} {l, t, r, b} in virtual-screen pixels
     */
    static MonitorWork(hMon) {
-      mi := Buffer(40, 0)
-      NumPut("UInt", 40, mi)
-      DllCall("GetMonitorInfoW", "Ptr", hMon, "Ptr", mi)
-      return {l: NumGet(mi, 20, "Int"), t: NumGet(mi, 24, "Int"), r: NumGet(mi, 28, "Int"), b: NumGet(mi, 32, "Int")}
+      DllCall("GetMonitorInfoW", IntPtr, hMon, MONITORINFO.Ptr, mi := MONITORINFO())
+      wa := mi.rcWork
+      return {l: wa.left, t: wa.top, r: wa.right, b: wa.bottom}
    }
 
    /**
@@ -787,7 +853,7 @@ class UniBrowser {
       this.edFilter.Focus()
       OnExit(this.SaveSize.Bind(this))
       this.starting := false
-      DllCall("InvalidateRect", "Ptr", this.grid.Hwnd, "Ptr", 0, "Int", false)   ; one more paint now that everything has settled
+      DllCall("InvalidateRect", IntPtr, this.grid.Hwnd, IntPtr, 0, Int32, false)   ; one more paint now that everything has settled
       OnMessage(0x404, this.TrayMessage.Bind(this))
       this.tipTmr := ObjBindMethod(this, "TipTick")
       OnMessage(0x200, this.OnTipMove.Bind(this))   ; WM_MOUSEMOVE
@@ -832,8 +898,8 @@ class UniBrowser {
    static InitDark() {
       ; uxtheme ordinal 135 = SetPreferredAppMode(ForceDark). Undocumented, Win10 1903+/Win11; ignored if absent.
       try {
-         hMod := DllCall("LoadLibrary", "Str", "uxtheme", "Ptr")
-         DllCall(DllCall("GetProcAddress", "Ptr", hMod, "Ptr", 135, "Ptr"), "Int", 2)
+         hMod := DllCall("LoadLibrary", "Str", "uxtheme", IntPtr)
+         DllCall(DllCall("GetProcAddress", IntPtr, hMod, IntPtr, 135, IntPtr), Int32, 2)
       }
    }
 
@@ -844,7 +910,7 @@ class UniBrowser {
     */
    static DarkTitle(hwnd) {   ; DWMWA_USE_IMMERSIVE_DARK_MODE: 20 (Win10 2004+/Win11), 19 (older Win10)
       for attr in [20, 19] {
-         if !DllCall("dwmapi\DwmSetWindowAttribute", "Ptr", hwnd, "Int", attr, "Int*", 1, "Int", 4, "Int")
+         if !DllCall("dwmapi\DwmSetWindowAttribute", IntPtr, hwnd, Int32, attr, Int32.Ptr, &on := 1, Int32, 4, Int32)
             break
       }
    }
@@ -856,7 +922,7 @@ class UniBrowser {
     * @returns {unset?}
     */
    static Dark(hwnd, theme := "DarkMode_Explorer") {
-      DllCall("uxtheme\SetWindowTheme", "Ptr", hwnd, "Str", theme, "Ptr", 0)
+      DllCall("uxtheme\SetWindowTheme", IntPtr, hwnd, "Str", theme, IntPtr, 0)
    }
 
    ; ---------------------------------------------------------------- Direct2D
@@ -895,7 +961,7 @@ class UniBrowser {
     * @returns {unset?}
     */
    static ClientSize(hwnd, &w, &h) {
-      DllCall("GetClientRect", "Ptr", hwnd, RECT, rc := RECT())
+      DllCall("GetClientRect", IntPtr, hwnd, RECT.Ptr, rc := RECT())
       w := rc.right, h := rc.bottom
    }
 
@@ -910,16 +976,16 @@ class UniBrowser {
          Return
 
       iid := Buffer(16)
-      DllCall("ole32\CLSIDFromString", "Str", "{06152247-6F50-465A-9245-118BFD3B6007}", "Ptr", iid)   ; ID2D1Factory
-      hr  := DllCall("d2d1\D2D1CreateFactory", "UInt", 0, "Ptr", iid, "Ptr", 0, "Ptr*", &f := 0, "Int")
+      DllCall("ole32\CLSIDFromString", "Str", "{06152247-6F50-465A-9245-118BFD3B6007}", IntPtr, iid.Ptr)   ; ID2D1Factory
+      hr  := DllCall("d2d1\D2D1CreateFactory", UInt32, 0, IntPtr, iid.Ptr, IntPtr, 0, IntPtr.Ptr, &f := 0, Int32)
       if hr || !f
          throw OSError(hr, , "D2D1CreateFactory")
 
       this._d2d := f
 
       iid := Buffer(16)
-      DllCall("ole32\CLSIDFromString", "Str", "{B859EE5A-D838-4B5B-A2E8-1ADC7D93DB48}", "Ptr", iid)   ; IDWriteFactory
-      hr := DllCall("dwrite\DWriteCreateFactory", "UInt", 0, "Ptr", iid, "Ptr*", &d:=0, "Int")
+      DllCall("ole32\CLSIDFromString", "Str", "{B859EE5A-D838-4B5B-A2E8-1ADC7D93DB48}", IntPtr, iid.Ptr)   ; IDWriteFactory
+      hr := DllCall("dwrite\DWriteCreateFactory", UInt32, 0, IntPtr, iid.Ptr, IntPtr.Ptr, &d:=0, Int32)
       if hr || !d
          throw OSError(hr, , "DWriteCreateFactory")
 
@@ -960,7 +1026,7 @@ class UniBrowser {
       if !UniData.Icons.Length
          return
       iid := Buffer(16)
-      DllCall("ole32\CLSIDFromString", "Str", "{958DB99A-BE2A-4F09-AF7D-65189803D1D3}", "Ptr", iid)   ; IDWriteFactory5
+      DllCall("ole32\CLSIDFromString", "Str", "{958DB99A-BE2A-4F09-AF7D-65189803D1D3}", IntPtr, iid.Ptr)   ; IDWriteFactory5
       if ComCall(0, this._dw, "Ptr", iid, "Ptr*", &f5 := 0, "Int")   ; QueryInterface
          f5 := 0
       for src in UniData.Icons {
@@ -1059,7 +1125,7 @@ class UniBrowser {
       D2D.SetWordWrapping(f, 1)         ; no wrap
       if this._fb && !coll {
          if !iid
-            iid := Buffer(16), DllCall("ole32\CLSIDFromString", "Str", "{5F174B49-0D8B-4CFB-8BCA-F1CCE9D06C67}", "Ptr", iid)   ; IDWriteTextFormat1
+            iid := Buffer(16), DllCall("ole32\CLSIDFromString", "Str", "{5F174B49-0D8B-4CFB-8BCA-F1CCE9D06C67}", IntPtr, iid.Ptr)   ; IDWriteTextFormat1
          if !ComCall(0, f, "Ptr", iid, "Ptr*", &f1 := 0, "Int") {   ; QueryInterface
             try ComCall(34, f1, "Ptr", this._fb)                     ; IDWriteTextFormat1::SetFontFallback
             ObjRelease(f1)
@@ -1101,11 +1167,11 @@ class UniBrowser {
       f2 := bld := sys := 0
       try {
          iid := Buffer(16)
-         DllCall("ole32\CLSIDFromString", "Str", "{0439FC60-CA44-4994-8DEE-3A9AF7B732EC}", "Ptr", iid)   ; IDWriteFactory2
+         DllCall("ole32\CLSIDFromString", "Str", "{0439FC60-CA44-4994-8DEE-3A9AF7B732EC}", IntPtr, iid.Ptr)   ; IDWriteFactory2
          ComCall(0, this._dw, "Ptr", iid, "Ptr*", &f2)           ; QueryInterface
          ComCall(26, f2, "Ptr*", &sys)                           ; IDWriteFactory2::GetSystemFontFallback
          ComCall(27, f2, "Ptr*", &bld)                           ; IDWriteFactory2::CreateFontFallbackBuilder
-         rng := Buffer(8), NumPut("UInt", 0, "UInt", 0x10FFFF, rng)   ; DWRITE_UNICODE_RANGE: all of Unicode
+         rng := DWRITE_UNICODE_RANGE(), rng.first := 0, rng.last := 0x10FFFF   ; all of Unicode
          if !first
             ComCall(4, bld, "Ptr", sys)                          ; AddMappings(system fallback)
          ComCall(3, bld, "Ptr", rng, "UInt", 1                   ; AddMapping(ranges, count,
@@ -1383,10 +1449,10 @@ class UniBrowser {
     * @returns {unset?}
     */
    static UpdateScroll() {
-      si := Buffer(28, 0)
-      ; SIF_RANGE | SIF_PAGE | SIF_POS | SIF_DISABLENOSCROLL (keeps the client width stable)
-      NumPut("UInt", 28, "UInt", 0xF, "Int", 0, "Int", Max(0, this.rows - 1), "UInt", this.page, "Int", this.top, si)
-      DllCall("SetScrollInfo", "Ptr", this.grid.Hwnd, "Int", 1, "Ptr", si, "Int", true)
+      si := SCROLLINFO()
+      si.fMask := 0xF   ; SIF_RANGE | SIF_PAGE | SIF_POS | SIF_DISABLENOSCROLL (keeps the client width stable)
+      si.nMin := 0, si.nMax := Max(0, this.rows - 1), si.nPage := this.page, si.nPos := this.top
+      DllCall("SetScrollInfo", IntPtr, this.grid.Hwnd, Int32, 1, SCROLLINFO.Ptr, si, Int32, true)   ; SB_VERT
    }
 
    /**
@@ -1475,7 +1541,7 @@ class UniBrowser {
    static OnSize(gui, minMax, w, h) {
       If minMax = -1 {
          ; Dramatically reduce/prune memory when minimizing
-         DllCall("psapi\EmptyWorkingSet", "ptr", -1)
+         DllCall("psapi\EmptyWorkingSet", IntPtr, -1)
          Return
       }
       this.Arrange()
@@ -1490,7 +1556,7 @@ class UniBrowser {
    static Arrange() {
       if !this.grid
          return
-      this.ApplyDPI(DllCall("GetDpiForWindow", "Ptr", this.main.Hwnd, "UInt"))   ; the window's DPI is the truth
+      this.ApplyDPI(DllCall("GetDpiForWindow", IntPtr, this.main.Hwnd, UInt32))   ; the window's DPI is the truth
       this.ClientSize(this.main.Hwnd, &w, &h)   ; physical pixels
       if !w || !h
          return
@@ -1527,19 +1593,19 @@ class UniBrowser {
          [this.btnSavePng, w - pad - cpW, by + this.S(42), cpW, this.S(20)]
       ]
 
-      hdwp := DllCall("BeginDeferWindowPos", "Int", items.Length, "Ptr")
+      hdwp := DllCall("BeginDeferWindowPos", Int32, items.Length, IntPtr)
       for it in items {
          if !hdwp
             break
          ; The returned handle can change, so always reassign it. 0x14 = SWP_NOZORDER | SWP_NOACTIVATE
-         hdwp := DllCall("DeferWindowPos", "Ptr", hdwp, "Ptr", it[1].Hwnd, "Ptr", 0
-            , "Int", it[2], "Int", it[3], "Int", it[4], "Int", it[5], "UInt", 0x14, "Ptr")
+         hdwp := DllCall("DeferWindowPos", IntPtr, hdwp, IntPtr, it[1].Hwnd, IntPtr, 0
+            , Int32, it[2], Int32, it[3], Int32, it[4], Int32, it[5], UInt32, 0x14, IntPtr)
       }
       if hdwp
-         DllCall("EndDeferWindowPos", "Ptr", hdwp)
+         DllCall("EndDeferWindowPos", IntPtr, hdwp)
       else   ; batch failed (the handle is already invalid): individual moves, in pixels (GuiCtrl.Move would DPI-scale them)
          for it in items
-            DllCall("SetWindowPos", "Ptr", it[1].Hwnd, "Ptr", 0, "Int", it[2], "Int", it[3], "Int", it[4], "Int", it[5], "UInt", 0x14)
+            DllCall("SetWindowPos", IntPtr, it[1].Hwnd, IntPtr, 0, Int32, it[2], Int32, it[3], Int32, it[4], Int32, it[5], UInt32, 0x14)
       if this.rt
          this.Layout()   ; re-lays out the grid (and resizes the render target)
    }
@@ -1614,7 +1680,7 @@ class UniBrowser {
    static _FrQI(p, riid, ppv) {
       static ok := "{00000000-0000-0000-C000-000000000046}|{EAF3A2DA-ECF4-4D24-B644-B34F6842024B}|{EF8A8135-5CC6-45FE-8825-C5A0724EB819}"
       buf := Buffer(80)
-      DllCall("ole32\StringFromGUID2", "Ptr", riid, "Ptr", buf, "Int", 40)
+      DllCall("ole32\StringFromGUID2", IntPtr, riid, IntPtr, buf.Ptr, Int32, 40)
       if InStr(ok, StrGet(buf)) {
          NumPut("Ptr", p, ppv)
          return 0
@@ -1629,15 +1695,11 @@ class UniBrowser {
     */
    static _FrGlyphRun(p, ctx, bx, by, mode, run, desc, effect) {
       try {
-         ; DWRITE_GLYPH_RUN_DESCRIPTION: localeName, string, stringLength, clusterMap, textPosition
-         len := NumGet(desc, 2 * A_PtrSize, "UInt")
-         pos := NumGet(desc, 3 * A_PtrSize + (A_PtrSize = 8 ? 8 : 4), "UInt")
-         if pos + len <= this._frSkip
+         d := DWRITE_GLYPH_RUN_DESCRIPTION.At(desc)
+         if d.textPosition + d.stringLength <= this._frSkip
             return 0
-         ; DWRITE_GLYPH_RUN: fontFace, fontEmSize, glyphCount, glyphIndices, ...
-         face := NumGet(run, 0, "Ptr")
-         cnt := NumGet(run, A_PtrSize + 4, "UInt")
-         gi := NumGet(run, A_PtrSize + 8, "Ptr")
+         r := DWRITE_GLYPH_RUN.At(run)
+         face := r.fontFace, cnt := r.glyphCount, gi := r.glyphIndices
          missing := cnt > 0
          Loop cnt
             if NumGet(gi, (A_Index - 1) * 2, "UShort") {
@@ -1674,7 +1736,7 @@ class UniBrowser {
     */
    static OnPaint(gui, wParam, lParam, msg) {
       this.Render()
-      DllCall("ValidateRect", "Ptr", gui.Hwnd, "Ptr", 0)
+      DllCall("ValidateRect", IntPtr, gui.Hwnd, IntPtr, 0)
       return 0
    }
 
@@ -1773,7 +1835,7 @@ class UniBrowser {
     * @returns {Boolean}
     */
    static FilterFocused() {
-      return this.Active() && DllCall("GetFocus", "Ptr") = this.edFilter.Hwnd
+      return this.Active() && DllCall("GetFocus", IntPtr) = this.edFilter.Hwnd
    }
 
    /**
@@ -2270,7 +2332,7 @@ class UniBrowser {
     * @throws {Error} If any COM, file or clipboard call fails
     */
    static RenderPng(e, px, file := "", trim := false, margin := 0) {
-      static GUID(str) => (b := Buffer(16), DllCall("ole32\CLSIDFromString", "Str", str, "Ptr", b, "HRESULT"), b)
+      static GUID(str) => (b := Buffer(16), DllCall("ole32\CLSIDFromString", "Str", str, IntPtr, b.Ptr, "HRESULT"), b)
       wic := ComObject("{CACAF262-9370-4615-A13B-9F5539DA4C0A}", "{EC5EC8A9-C395-4314-9C77-54D7A935FF70}")   ; WICImagingFactory
       fmt := lay := bmp := rt := br := enc := frame := stm := hDib := hPng := 0
       s := UniData.Ch[e], fn := UniData.Fn[e]
@@ -2310,21 +2372,21 @@ class UniBrowser {
          ComCall(13, this._d2d, "Ptr", bmp, "Ptr", props, "Ptr*", &rt)   ; ID2D1Factory::CreateWicBitmapRenderTarget
          ComCall(34, rt, "Int", 2, "Int")                                ; SetTextAntialiasMode(GRAYSCALE): no ClearType on alpha (void)
          br := D2D.CreateSolidColorBrush(rt, this._FloatColor(this.PngColor()))
-         mtx := Buffer(24)
+         mtx := D2D1_MATRIX_3X2_F()   ; _12 and _21 stay 0
 
          ; pass 1: transparent background -> PNG
          D2D.BeginDraw(rt)
          D2D.Clear(rt, D2D1_COLOR_F())   ; all zero = transparent
-         NumPut("Float", sc, "Float", 0, "Float", 0, "Float", sc, "Float", dx, "Float", dy, mtx)
+         mtx._11 := sc, mtx._22 := sc, mtx._31 := dx, mtx._32 := dy
          ComCall(30, rt, "Ptr", mtx, "Int")                              ; SetTransform
          D2D.DrawTextLayout(rt, 0, 0, lay, br, 4)                        ; ENABLE_COLOR_FONT
          if hr := D2D.EndDraw(rt) & 0xFFFFFFFF
             throw OSError(hr, , "EndDraw")
 
          if file != ""   ; STGM_CREATE | STGM_WRITE, FILE_ATTRIBUTE_NORMAL, create
-            DllCall("shlwapi\SHCreateStreamOnFileEx", "WStr", file, "UInt", 0x1001, "UInt", 0x80, "Int", true, "Ptr", 0, "Ptr*", &stm, "HRESULT")
+            DllCall("shlwapi\SHCreateStreamOnFileEx", "WStr", file, UInt32, 0x1001, UInt32, 0x80, Int32, true, IntPtr, 0, IntPtr.Ptr, &stm, "HRESULT")
          else
-            DllCall("ole32\CreateStreamOnHGlobal", "Ptr", 0, "Int", false, "Ptr*", &stm, "HRESULT")   ; keep the HGLOBAL on release
+            DllCall("ole32\CreateStreamOnHGlobal", IntPtr, 0, Int32, false, IntPtr.Ptr, &stm, "HRESULT")   ; keep the HGLOBAL on release
          ComCall(8, wic, "Ptr", GUID("{1B7CFAF4-713F-473C-BBCD-6137425FAEAF}"), "Ptr", 0, "Ptr*", &enc)   ; CreateEncoder(PNG)
          ComCall(3, enc, "Ptr", stm, "Int", 2)                           ; Initialize(stream, WICBitmapEncoderNoCache)
          ComCall(10, enc, "Ptr*", &frame, "Ptr", 0)                      ; CreateNewFrame
@@ -2337,30 +2399,31 @@ class UniBrowser {
          ComCall(11, enc, "Int")                                         ; Commit encoder
          if file != ""
             return   ; saved; finally releases the stream, which closes the file
-         DllCall("ole32\GetHGlobalFromStream", "Ptr", stm, "Ptr*", &hPng, "HRESULT")
+         DllCall("ole32\GetHGlobalFromStream", IntPtr, stm, IntPtr.Ptr, &hPng, "HRESULT")
 
          ; pass 2: white background, drawn upside down so the rows come out in bottom-up DIB order
          D2D.BeginDraw(rt)
          D2D.Clear(rt, this._FloatColor("0xFFFFFF"))
-         NumPut("Float", sc, "Float", 0, "Float", 0, "Float", -sc, "Float", dx, "Float", h - dy, mtx)
+         mtx._22 := -sc, mtx._32 := h - dy
          ComCall(30, rt, "Ptr", mtx, "Int")
          D2D.DrawTextLayout(rt, 0, 0, lay, br, 4)
          if hr := D2D.EndDraw(rt) & 0xFFFFFFFF
             throw OSError(hr, , "EndDraw")
          stride := w * 4, size := stride * h   ; 32bpp rows need no padding
-         hDib := DllCall("GlobalAlloc", "UInt", 2, "UPtr", 40 + size, "Ptr")   ; GMEM_MOVEABLE
-         p := DllCall("GlobalLock", "Ptr", hDib, "Ptr")
-         NumPut("UInt", 40, "Int", w, "Int", h, "UShort", 1, "UShort", 32, "UInt", 0, "UInt", size, p)   ; BITMAPINFOHEADER, BI_RGB
-         DllCall("RtlZeroMemory", "Ptr", p + 24, "UPtr", 16)             ; resolution and palette fields
-         ComCall(7, bmp, "Ptr", 0, "UInt", stride, "UInt", size, "Ptr", p + 40)   ; IWICBitmapSource::CopyPixels
-         DllCall("GlobalUnlock", "Ptr", hDib)
+         bi := BITMAPINFOHEADER()   ; BI_RGB; resolution and palette fields stay 0
+         bi.biWidth := w, bi.biHeight := h, bi.biPlanes := 1, bi.biBitCount := 32, bi.biSizeImage := size
+         hDib := DllCall("GlobalAlloc", UInt32, 2, "UPtr", bi.Size + size, IntPtr)   ; GMEM_MOVEABLE
+         p := DllCall("GlobalLock", IntPtr, hDib, IntPtr)
+         DllCall("RtlMoveMemory", IntPtr, p, BITMAPINFOHEADER.Ptr, bi, "UPtr", bi.Size)
+         ComCall(7, bmp, "Ptr", 0, "UInt", stride, "UInt", size, "Ptr", p + bi.Size)   ; IWICBitmapSource::CopyPixels
+         DllCall("GlobalUnlock", IntPtr, hDib)
 
-         if !DllCall("OpenClipboard", "Ptr", this.main.Hwnd)
+         if !DllCall("OpenClipboard", IntPtr, this.main.Hwnd)
             throw Error("The clipboard is in use by another program")
          DllCall("EmptyClipboard")
-         if DllCall("SetClipboardData", "UInt", DllCall("RegisterClipboardFormat", "Str", "PNG", "UInt"), "Ptr", hPng, "Ptr")
+         if DllCall("SetClipboardData", UInt32, DllCall("RegisterClipboardFormat", "Str", "PNG", UInt32), IntPtr, hPng, IntPtr)
             hPng := 0   ; the clipboard owns it now
-         if DllCall("SetClipboardData", "UInt", 8, "Ptr", hDib, "Ptr")   ; CF_DIB
+         if DllCall("SetClipboardData", UInt32, 8, IntPtr, hDib, IntPtr)   ; CF_DIB
             hDib := 0
          DllCall("CloseClipboard")
       } finally {
@@ -2371,7 +2434,7 @@ class UniBrowser {
             ObjRelease(stm)   ; does not free the HGLOBAL (fDeleteOnRelease = false)
          for h in [hPng, hDib]
             if h
-               DllCall("GlobalFree", "Ptr", h)
+               DllCall("GlobalFree", IntPtr, h)
       }
    }
    /**
@@ -2452,12 +2515,12 @@ class UniBrowser {
     */
    ; static SetWindowIcon(hwnd, file) {
    ;    for type, m in Map(1, [11, 12], 0, [49, 50]) {   ; ICON_BIG: SM_CXICON/SM_CYICON, ICON_SMALL: SM_CXSMICON/SM_CYSMICON
-   ;       cx := DllCall("GetSystemMetricsForDpi", "Int", m[1], "UInt", this.dpi, "Int")
-   ;       cy := DllCall("GetSystemMetricsForDpi", "Int", m[2], "UInt", this.dpi, "Int")
-   ;       hIcon := DllCall("LoadImageW", "Ptr", 0, "Str", file, "UInt", 1, "Int", cx, "Int", cy, "UInt", 0x10, "Ptr")   ; IMAGE_ICON, LR_LOADFROMFILE
+   ;       cx := DllCall("GetSystemMetricsForDpi", Int32, m[1], UInt32, this.dpi, Int32)
+   ;       cy := DllCall("GetSystemMetricsForDpi", Int32, m[2], UInt32, this.dpi, Int32)
+   ;       hIcon := DllCall("LoadImageW", IntPtr, 0, "Str", file, UInt32, 1, Int32, cx, Int32, cy, UInt32, 0x10, IntPtr)   ; IMAGE_ICON, LR_LOADFROMFILE
    ;       if hIcon
    ;          if prev := SendMessage(0x80, type, hIcon, hwnd)   ; WM_SETICON returns the previous icon
-   ;             DllCall("DestroyIcon", "Ptr", prev)
+   ;             DllCall("DestroyIcon", IntPtr, prev)
    ;    }
    ; }
 }
